@@ -31,3 +31,18 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors) | Out-Null
             if ($errors) { throw ($errors -join [Environment]::NewLine) }
           }
+      - name: Guard installer against destructive cleanup and premature installation
+        shell: pwsh
+        run: |
+          $hooks = Get-Content -Raw src-tauri/installer-hooks.nsh
+          if ($hooks -match '(?im)^\s*RMDir\s+/r|RunNitroSenseUninstall|NitroSenseUninstallString') {
+            throw 'Unsafe installer cleanup detected'
+          }
+          if ($hooks -notmatch '(?m)^!macro NSIS_HOOK_PREINSTALL\s+(?:;[^\r\n]*\s+)*Abort "PowerForge development build:') {
+            throw 'Do not unlock installation before migration and service isolation are reviewed'
+          }
+      - name: Link native Windows executables without installing or publishing
+        run: |
+          cargo build --locked --manifest-path aeroforge-service/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --bin aeroforge-control --bin aeroforge-hotkey-helper
