@@ -101,10 +101,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         heartbeat,
     };
 
-    std::fs::write(
-        paths.worker_snapshot("telemetry"),
-        serde_json::to_string_pretty(&snapshot)?,
-    )?;
+    paths.publish("telemetry", &snapshot)?;
 
     Ok(())
 }
@@ -118,17 +115,13 @@ fn read_gpu_snapshot(paths: &ServicePaths) -> models::GpuSnapshot {
 }
 
 fn nvidia_telemetry_enabled(paths: &ServicePaths) -> bool {
-    let enabled = std::fs::read_to_string(paths.worker_snapshot("control"))
-        .ok()
-        .and_then(|raw| {
-            serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')).ok()
-        })
+    let enabled = paths.live("control").ok()
         .and_then(|snapshot| {
             snapshot
                 .get("nvidiaTelemetryEnabled")
                 .and_then(|value| value.as_bool())
         })
-        .unwrap_or(true);
+        .unwrap_or(false);
 
     log_nvidia_telemetry_state(paths, enabled);
     enabled
@@ -156,6 +149,7 @@ fn log_nvidia_telemetry_state(paths: &ServicePaths, enabled: bool) {
 fn read_low_level_snapshot(
     paths: &ServicePaths,
 ) -> Result<LowLevelSnapshot, Box<dyn std::error::Error + Send + Sync>> {
-    let raw = std::fs::read_to_string(paths.worker_snapshot("lowlevel"))?;
-    Ok(serde_json::from_str::<LowLevelSnapshot>(&raw)?)
+    Ok(serde_json::from_value::<LowLevelSnapshot>(
+        paths.live_fresh("lowlevel", std::time::Duration::from_secs(5))?
+    )?)
 }

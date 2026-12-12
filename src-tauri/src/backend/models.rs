@@ -512,7 +512,7 @@ pub struct UpdateStatus {
 }
 
 fn default_update_repo_slug() -> String {
-    "noahcabral/aeroforge-nitrosense-alternative".into()
+    "The-Power-0/PowerForge".into()
 }
 
 fn default_current_version() -> String {

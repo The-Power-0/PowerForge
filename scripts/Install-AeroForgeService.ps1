@@ -1,9 +1,12 @@
+param([switch]$ImmediateStartup)
+
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $serviceManifest = Join-Path $projectRoot 'aeroforge-service\Cargo.toml'
 $buildExe = Join-Path $projectRoot 'aeroforge-service\target\release\aeroforge-service.exe'
 $serviceName = 'AeroForgeService'
+$startupMode = if ($ImmediateStartup) { 'auto' } else { 'delayed-auto' }
 $displayName = 'AeroForge Service'
 $serviceRoot = Join-Path $env:ProgramData 'AeroForge\Service'
 $serviceBinDir = Join-Path $serviceRoot 'bin'
@@ -84,14 +87,14 @@ Copy-WithRetry -Source $buildExe -Destination $installedExe
 
 if ($existingService) {
   Invoke-Sc -Arguments @('config', $serviceName, 'binPath=', "`"$installedExe`"")
-  Invoke-Sc -Arguments @('config', $serviceName, 'start=', 'delayed-auto')
+  Invoke-Sc -Arguments @('config', $serviceName, 'start=', $startupMode)
 } else {
   New-Service `
     -Name $serviceName `
     -BinaryPathName "`"$installedExe`"" `
     -DisplayName $displayName `
     -StartupType Automatic
-  Invoke-Sc -Arguments @('config', $serviceName, 'start=', 'delayed-auto')
+  Invoke-Sc -Arguments @('config', $serviceName, 'start=', $startupMode)
 }
 
 Invoke-Sc -Arguments @(
@@ -106,4 +109,4 @@ Invoke-Sc -Arguments @(
 Start-Service -Name $serviceName
 (Get-Service -Name $serviceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
 
-Write-Output "Installed $serviceName at $installedExe with delayed automatic startup and restart-on-failure actions."
+Write-Output "Installed $serviceName at $installedExe with startup mode $startupMode and restart-on-failure actions."

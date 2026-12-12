@@ -11,6 +11,8 @@ use crate::workers::control::{
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PipeRequest {
     GetServiceStatus,
+    GetPollSnapshot,
+    GetDiagnostics,
     GetCapabilities,
     GetControlSnapshot,
     GetTelemetrySnapshot,

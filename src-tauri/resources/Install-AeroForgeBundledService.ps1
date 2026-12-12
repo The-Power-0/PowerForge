@@ -1,11 +1,13 @@
 param(
   [switch]$Uninstall,
+  [switch]$ImmediateStartup,
   [string]$ServiceSource = (Join-Path $PSScriptRoot 'aeroforge-service.exe')
 )
 
 $ErrorActionPreference = 'Stop'
 
 $serviceName = 'AeroForgeService'
+$startupMode = if ($ImmediateStartup) { 'auto' } else { 'delayed-auto' }
 $displayName = 'AeroForge Service'
 $serviceRoot = Join-Path $env:ProgramData 'AeroForge\Service'
 $serviceBinDir = Join-Path $serviceRoot 'bin'
@@ -315,7 +317,7 @@ function Install-AeroForgeService {
     ) | Out-Null
   }
 
-  Invoke-Sc -Arguments @('config', $serviceName, 'start=', 'delayed-auto') | Out-Null
+  Invoke-Sc -Arguments @('config', $serviceName, 'start=', $startupMode) | Out-Null
   Invoke-Sc -Arguments @(
     'failure',
     $serviceName,
@@ -327,7 +329,7 @@ function Install-AeroForgeService {
 
   Invoke-Sc -Arguments @('start', $serviceName) -AllowedExitCodes @(0, 1056) | Out-Null
   Wait-ServiceRunning
-  Write-InstallLog "Installed $serviceName at $installedExe with delayed automatic startup and restart-on-failure actions."
+  Write-InstallLog "Installed $serviceName at $installedExe with startup mode $startupMode and restart-on-failure actions."
 }
 
 function Install-LowLevelModules {

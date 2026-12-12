@@ -41,10 +41,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
             "Move AeroForge-owned settings behind a shared service contract instead of separate app-owned files.",
     };
 
-    std::fs::write(
-        paths.worker_snapshot("persistence"),
-        serde_json::to_string_pretty(&snapshot)?,
-    )?;
+    paths.publish("persistence", &snapshot)?;
 
     Ok(())
 }

@@ -5,7 +5,7 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, LocalFree, ERROR_ACCESS_DENIED, ERROR_PIPE_CONNECTED, HLOCAL,
+        CloseHandle, LocalFree, ERROR_PIPE_CONNECTED, HLOCAL,
         INVALID_HANDLE_VALUE,
     },
     Security::{
@@ -15,16 +15,16 @@ use windows_sys::Win32::{
     Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
     System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PIPE_REJECT_REMOTE_CLIENTS,
     },
 };
 
-use crate::paths::{write_log_line, ServicePaths};
+use crate::paths::ServicePaths;
 
-const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
 
 pub fn create_pipe_instance(
-    paths: &ServicePaths,
+    _paths: &ServicePaths,
     pipe_path: &str,
 ) -> Result<NamedPipeInstance, Box<dyn std::error::Error + Send + Sync>> {
     let name = to_wide_string(pipe_path);
@@ -33,7 +33,7 @@ pub fn create_pipe_instance(
         CreateNamedPipeW(
             name.as_ptr(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             16 * 1024,
             16 * 1024,
@@ -44,14 +44,6 @@ pub fn create_pipe_instance(
 
     if handle == INVALID_HANDLE_VALUE {
         let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
-            let _ = write_log_line(
-                &paths.component_log("ipc-transport"),
-                "INFO",
-                "Named pipe first-instance flag denied. Falling back to shared instance mode.",
-            );
-            return create_fallback_pipe_instance(pipe_path);
-        }
         return Err(error.into());
     }
 
@@ -70,31 +62,6 @@ pub fn connect_client(
     }
 
     Ok(())
-}
-
-fn create_fallback_pipe_instance(
-    pipe_path: &str,
-) -> Result<NamedPipeInstance, Box<dyn std::error::Error + Send + Sync>> {
-    let name = to_wide_string(pipe_path);
-    let security = PipeSecurityDescriptor::new(PIPE_SDDL)?;
-    let handle = unsafe {
-        CreateNamedPipeW(
-            name.as_ptr(),
-            PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-            PIPE_UNLIMITED_INSTANCES,
-            16 * 1024,
-            16 * 1024,
-            0,
-            security.attributes(),
-        )
-    };
-
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(std::io::Error::last_os_error().into());
-    }
-
-    Ok(NamedPipeInstance { handle })
 }
 
 fn to_wide_string(value: &str) -> Vec<u16> {

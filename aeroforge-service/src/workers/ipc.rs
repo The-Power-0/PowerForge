@@ -43,7 +43,7 @@ pub fn run(
     while !stop_flag.load(Ordering::SeqCst) {
         let pipe = pipe::create_pipe_instance(&paths, PIPE_PATH)?;
         pipe::connect_client(&pipe)?;
-        handle_client(pipe, &paths)?;
+        let _ = handle_client(pipe, &paths);
 
         let _ = event_tx.send(WorkerEvent {
             worker: "ipc-worker",
@@ -64,14 +64,31 @@ fn handle_client(
     let mut file = pipe.into_file();
     let mut reader = std::io::BufReader::new(&mut file);
     let mut line = String::new();
-    let bytes_read = std::io::BufRead::read_line(&mut reader, &mut line)?;
+    use std::io::{BufRead, Read};
+    const MAX_REQUEST: u64 = 64 * 1024;
+    let bytes_read = reader.by_ref().take(MAX_REQUEST + 1).read_line(&mut line)?;
+    if bytes_read as u64 > MAX_REQUEST || (bytes_read > 0 && !line.ends_with('\n')) {
+        return Err("Oversized or incomplete named-pipe request".into());
+    }
 
     if bytes_read == 0 || line.trim().is_empty() {
         return Ok(());
     }
 
     let response = match serde_json::from_str::<PipeRequest>(&line) {
-        Ok(request) => handlers::process_request(request, paths, PIPE_PATH),
+        Ok(request) => {
+            let started = std::time::Instant::now();
+            let metric = match &request {
+                PipeRequest::ApplyFanProfile { .. } => "ipc-fan-profile",
+                PipeRequest::ApplyCustomFanCurves { .. } => "ipc-fan-curves",
+                PipeRequest::ApplyPowerProfile { .. } => "ipc-power-profile",
+                PipeRequest::GetPollSnapshot => "ipc-poll",
+                _ => "ipc-other",
+            };
+            let response = handlers::process_request(request, paths, PIPE_PATH);
+            paths.record_timing(metric, started.elapsed());
+            response
+        },
         Err(error) => PipeResponse::Error {
             message: format!("Invalid pipe request: {error}"),
         },

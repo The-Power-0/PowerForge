@@ -1376,6 +1376,7 @@ function App() {
   })
   const backendPollInFlightRef = useRef(false)
   const controlApplyInFlightRef = useRef(0)
+  const controlApplyRevisionRef = useRef(0)
   const powerProfileApplyInFlightRef = useRef(false)
   const queuedPowerProfileRef = useRef<PowerProfile['id'] | null>(null)
   const fanProfileApplyInFlightRef = useRef(false)
@@ -2142,7 +2143,7 @@ function App() {
     detail: string,
     payload: Record<string, unknown> = {},
   ) {
-    if (!isDesktopRuntime()) {
+    if (!isDesktopRuntime() || activeTabRef.current !== 'debug' || document.visibilityState !== 'visible') {
       return
     }
 
@@ -2263,6 +2264,7 @@ function App() {
   pushPollHeartbeatEventRef.current = pushPollHeartbeat
 
   function beginControlApply() {
+    controlApplyRevisionRef.current += 1
     controlApplyInFlightRef.current += 1
   }
 
@@ -2720,11 +2722,12 @@ function App() {
     void detectShell()
 
     async function pollBackend() {
-      if (backendPollInFlightRef.current || controlApplyInFlightRef.current > 0) {
+      if (document.visibilityState === 'hidden' || backendPollInFlightRef.current || controlApplyInFlightRef.current > 0) {
         return
       }
 
       backendPollInFlightRef.current = true
+      const pollRevision = controlApplyRevisionRef.current
       const pollStartedAt = new Date()
       const pollStartedMs = performance.now()
       let serviceMs = 0
@@ -2735,6 +2738,7 @@ function App() {
       try {
         const backendCommandStartedMs = performance.now()
         const pollSnapshot = await getBackendPollSnapshot()
+        if (pollRevision !== controlApplyRevisionRef.current || controlApplyInFlightRef.current > 0) return
         backendCommandMs = performance.now() - backendCommandStartedMs
         const service = pollSnapshot.service
         const telemetry = pollSnapshot.telemetry
@@ -2834,6 +2838,7 @@ function App() {
 
     function scheduleNextPoll(delay = currentPollInterval()) {
       window.clearTimeout(pollTimer)
+      if (document.visibilityState === 'hidden') return
       pollTimer = window.setTimeout(() => {
         void pollBackend().finally(() => {
           if (!cancelled) {
@@ -2855,6 +2860,8 @@ function App() {
     function onVisibilityChange() {
       if (document.visibilityState === 'visible') {
         pollNowThenReschedule()
+      } else {
+        window.clearTimeout(pollTimer)
       }
     }
 
@@ -4237,6 +4244,7 @@ function App() {
               <div className="fan-mode__frame">
                 <div className="fan-mode__header">
                   <span className="eyebrow">Fan Control</span>
+                  <small>Requested: {activeFanProfile} · Last service-accepted mode: {serviceConnected ? liveControlSnapshot?.activeFanProfile ?? 'unknown' : 'unavailable'}</small>
                 </div>
 
                 <div className="fan-mode__profiles">

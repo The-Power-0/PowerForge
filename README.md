@@ -181,3 +181,9 @@ powershell -ExecutionPolicy Bypass -File scripts/Uninstall-AeroForgeService.ps1
 ```
 
 The install script registers `AeroForgeService` with delayed automatic startup so the service does not race early-boot NVIDIA initialization.
+
+## PowerForge development checkpoint
+
+This experimental branch investigates lower overhead and more reliable fan control.
+It is not an installable or publicly released PowerForge build. See
+[development audit, benchmarking and safety gates](docs/POWERFORGE-DEVELOPMENT.md).

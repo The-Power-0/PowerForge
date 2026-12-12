@@ -30,12 +30,22 @@ const WORKER_NAME: &str = "control-worker";
 const SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const CUSTOM_FAN_REFRESH_INTERVAL_SECS: u64 = 1;
 static FAN_APPLY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static POWER_APPLY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub fn registration() -> WorkerRegistration {
     WorkerRegistration::new(WORKER_NAME, run)
 }
 
 pub fn apply_power_profile(
+    paths: &ServicePaths,
+    request: ApplyPowerProfileRequest,
+) -> Result<AppliedPowerProfileSnapshot, Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = POWER_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "Power apply lock poisoned")?;
+    apply_power_profile_unlocked(paths, request)
+}
+
+fn apply_power_profile_unlocked(
     paths: &ServicePaths,
     request: ApplyPowerProfileRequest,
 ) -> Result<AppliedPowerProfileSnapshot, Box<dyn std::error::Error + Send + Sync>> {
@@ -210,7 +220,10 @@ fn run(
     event_tx: WorkerEventSender,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     state::persist_default_snapshot(&paths)?;
-    if let Err(error) = restore_startup_state(&paths) {
+    let startup = std::time::Instant::now();
+    let restore = restore_startup_state(&paths);
+    paths.record_timing("control-startup-restore", startup.elapsed());
+    if let Err(error) = restore {
         let _ = write_log_line(
             &paths.component_log("control-worker"),
             "ERROR",
@@ -320,6 +333,8 @@ fn custom_fan_refresh_due(last_applied_at_unix: Option<u64>) -> bool {
 fn restore_startup_state(
     paths: &ServicePaths,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let power_guard = POWER_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "Power apply lock poisoned")?;
     let snapshot = state::load_snapshot(paths)?;
     let power_profile = snapshot
         .active_power_profile
@@ -347,7 +362,7 @@ fn restore_startup_state(
         ),
     )?;
 
-    match apply_power_profile(
+    match apply_power_profile_unlocked(
         paths,
         ApplyPowerProfileRequest {
             profile_id: power_profile,
@@ -369,6 +384,12 @@ fn restore_startup_state(
         }
     }
 
+    drop(power_guard);
+    let _fan_apply_guard = FAN_APPLY_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| "Fan apply lock was poisoned.")?;
+    let snapshot = state::load_snapshot(paths)?;
     let fan_profile = snapshot
         .active_fan_profile
         .clone()
@@ -377,7 +398,7 @@ fn restore_startup_state(
     match fan_profile {
         FanProfileId::Custom => {
             if let Some(curves) = snapshot.active_fan_curves.clone() {
-                match apply_custom_fan_curves(
+                match apply_custom_fan_curves_unlocked(
                     paths,
                     ApplyCustomFanCurvesRequest {
                         curves,
@@ -405,13 +426,14 @@ fn restore_startup_state(
                 );
             }
         }
-        _ => match apply_fan_profile(
+        _ => match fan::apply_fan_profile(
             paths,
             ApplyFanProfileRequest {
                 profile_id: fan_profile,
             },
         ) {
             Ok(applied) => {
+                state::persist_fan_apply_success(paths, &applied)?;
                 let _ = write_log_line(
                     &paths.component_log("control-fan"),
                     "INFO",

@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     thread,
     time::Duration,
+    sync::{Mutex, OnceLock},
 };
 
 use super::models::{
@@ -12,9 +13,19 @@ use super::models::{
     AppliedPowerProfileSnapshot, ControlSnapshot,
 };
 
+static STATE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn state_write_guard() -> Result<std::sync::MutexGuard<'static, ()>, Box<dyn std::error::Error + Send + Sync>> {
+    STATE_WRITE_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "Control state lock poisoned".into())
+}
+
 pub fn load_snapshot(
     paths: &ServicePaths,
 ) -> Result<ControlSnapshot, Box<dyn std::error::Error + Send + Sync>> {
+    if let Ok(value) = paths.live("control") {
+        return Ok(serde_json::from_value(value)?);
+    }
     let path = paths.worker_snapshot("control");
     if !path.exists() {
         return Ok(ControlSnapshot::default_snapshot("control-worker"));
@@ -53,18 +64,25 @@ pub fn load_snapshot(
 pub fn persist_default_snapshot(
     paths: &ServicePaths,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let path = paths.worker_snapshot("control");
-    if path.exists() {
+    if paths.live("control").is_ok() {
         return Ok(());
     }
-
-    persist_snapshot(paths, &ControlSnapshot::default_snapshot("control-worker"))
+    let _guard = state_write_guard()?;
+    if paths.live("control").is_ok() {
+        return Ok(());
+    }
+    let snapshot = load_snapshot(paths)?;
+    if !paths.worker_snapshot("control").exists() {
+        write_snapshot_atomically(&paths.worker_snapshot("control"), &serde_json::to_string_pretty(&snapshot)?)?;
+    }
+    paths.publish("control", &snapshot)
 }
 
 pub fn persist_apply_success(
     paths: &ServicePaths,
     applied: &AppliedPowerProfileSnapshot,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.active_power_profile = Some(applied.profile_id.clone());
     snapshot.processor_state = Some(applied.processor_state.clone());
@@ -82,6 +100,7 @@ pub fn persist_gpu_tuning_apply_success(
     paths: &ServicePaths,
     applied: &AppliedGpuTuningSnapshot,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.gpu_tuning_apply_supported = true;
     snapshot.active_gpu_tuning = Some(applied.tuning.clone());
@@ -95,6 +114,7 @@ pub fn persist_fan_apply_success(
     paths: &ServicePaths,
     applied: &AppliedFanControlSnapshot,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.fan_apply_supported = true;
     snapshot.fan_curve_apply_supported = true;
@@ -115,6 +135,7 @@ pub fn persist_boot_logo_apply_success(
     paths: &ServicePaths,
     applied: &AppliedBootLogoSnapshot,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.boot_logo_apply_supported = true;
     snapshot.last_boot_logo_applied_at_unix = Some(applied.applied_at_unix);
@@ -128,6 +149,7 @@ pub fn persist_telemetry_settings(
     paths: &ServicePaths,
     nvidia_telemetry_enabled: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.nvidia_telemetry_enabled = nvidia_telemetry_enabled;
     persist_snapshot(paths, &snapshot)
@@ -137,6 +159,7 @@ pub fn persist_apply_error(
     paths: &ServicePaths,
     detail: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.last_error = Some(detail.into());
     snapshot.last_apply_detail =
@@ -149,6 +172,7 @@ pub fn persist_gpu_tuning_apply_error(
     paths: &ServicePaths,
     detail: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.last_gpu_tuning_error = Some(detail.into());
     snapshot.last_gpu_tuning_detail =
@@ -160,6 +184,7 @@ pub fn persist_fan_apply_error(
     paths: &ServicePaths,
     detail: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.last_fan_error = Some(detail.into());
     snapshot.last_fan_apply_detail =
@@ -171,6 +196,7 @@ pub fn persist_boot_logo_apply_error(
     paths: &ServicePaths,
     detail: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = state_write_guard()?;
     let mut snapshot = load_snapshot(paths)?;
     snapshot.boot_logo_apply_supported = true;
     snapshot.last_boot_logo_error = Some(detail.into());
@@ -185,8 +211,21 @@ fn persist_snapshot(
     snapshot: &ControlSnapshot,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let path = paths.worker_snapshot("control");
-    write_snapshot_atomically(&path, &serde_json::to_string_pretty(snapshot)?)?;
-    Ok(())
+    let next = serde_json::to_value(snapshot)?;
+    let previous = paths.live("control").ok();
+    if previous.as_ref().map(settings_projection) != Some(settings_projection(&next)) {
+        write_snapshot_atomically(&path, &serde_json::to_string_pretty(snapshot)?)?;
+    }
+    paths.publish("control", snapshot)
+
+}
+
+// Periodic fan readbacks and errors are not configuration. Persist only durable intent.
+fn settings_projection(value: &serde_json::Value) -> Vec<Option<&serde_json::Value>> {
+    ["activePowerProfile", "processorState", "customBaseProfile",
+     "processorStateControlEnabled", "nvidiaTelemetryEnabled", "activeGpuTuning",
+     "activeFanProfile", "activeFanCurves", "lastBootLogoAppliedAtUnix", "lastBootLogoReadback"]
+        .iter().map(|key| value.get(*key)).collect()
 }
 
 fn write_snapshot_atomically(
