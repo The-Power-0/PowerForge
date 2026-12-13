@@ -6,8 +6,8 @@ import {
 } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import './App.css'
-import aeroforgeMark from './assets/aeroforge-mark.png'
-import aeroforgeWordmark from './assets/aeroforge-wordmark.png'
+import powerforgeMark from './assets/powerforge-mark.svg'
+import powerforgeWordmark from './assets/powerforge-wordmark.svg'
 import {
   applyAutoRefreshRate,
   applyBlueLightFilter,
@@ -301,7 +301,7 @@ const bootArtwork: BootArt[] = [
     name: 'Forge Ember',
     palette: 'palette-ember',
     layout: 'forge',
-    headline: 'AeroForge',
+    headline: 'PowerForge',
     subline: 'Thermal performance boot',
   },
   {
@@ -309,7 +309,7 @@ const bootArtwork: BootArt[] = [
     name: 'Arc Horizon',
     palette: 'palette-arc',
     layout: 'banner',
-    headline: 'AeroForge Arc',
+    headline: 'PowerForge Arc',
     subline: 'Cool-spectrum startup theme',
   },
   {
@@ -575,12 +575,12 @@ function loadImageElement(src: string) {
 }
 
 function buildJpegBootLogoName(fileName: string) {
-  const stem = fileName.replace(/\.[^.]+$/, '').trim() || 'aeroforge-boot-logo'
+  const stem = fileName.replace(/\.[^.]+$/, '').trim() || 'powerforge-boot-logo'
   return `${stem}.jpg`
 }
 
 function buildGifBootLogoName(fileName: string) {
-  const stem = fileName.replace(/\.[^.]+$/, '').trim() || 'aeroforge-boot-logo'
+  const stem = fileName.replace(/\.[^.]+$/, '').trim() || 'powerforge-boot-logo'
   return `${stem}.gif`
 }
 
@@ -593,7 +593,7 @@ function base64PayloadFromDataUrl(dataUrl: string) {
 }
 
 function buildPresetBootLogoName(art: BootArt) {
-  return `aeroforge-${art.id}-boot-logo.jpg`
+  return `powerforge-${art.id}-boot-logo.jpg`
 }
 
 function getBootArtworkTheme(art: BootArt): BootArtworkTheme {
@@ -670,8 +670,8 @@ async function preparePresetBootLogo(art: BootArt): Promise<PreparedBootLogo> {
   drawBootArtworkBackground(context, art, width, height)
 
   const [markImage, wordmarkImage] = await Promise.all([
-    loadImageElement(aeroforgeMark),
-    loadImageElement(aeroforgeWordmark),
+    loadImageElement(powerforgeMark),
+    loadImageElement(powerforgeWordmark),
   ])
 
   context.textBaseline = 'top'
@@ -1441,7 +1441,7 @@ function App() {
   const autoUpdateCheckTriggeredRef = useRef(false)
   const updateNotificationKeyRef = useRef<string | null>(null)
   const [statusMessage, setStatusMessage] = useState(
-    'Desktop backend starting. Loading persisted AeroForge state.',
+    'Desktop backend starting. Loading persisted PowerForge state.',
   )
   const [settingsActionPending, setSettingsActionPending] = useState<
     null | 'smart-charge' | 'blue-light' | 'boot-logo' | 'refresh-rate' | 'nvidia-telemetry'
@@ -1542,15 +1542,15 @@ function App() {
   const usbPowerDisabledReason = describeFeatureSupport(
     backendCapabilities?.usbPower,
     'Power-off USB charging is not available on this machine.',
-    'Power-off USB charging is still not wired to a verified Windows hardware path in AeroForge.',
+    'Power-off USB charging is still not wired to a verified Windows hardware path in PowerForge.',
   )
   const blueLightDisabledReason = describeFeatureSupport(
     backendCapabilities?.blueLightFilter,
-    'AeroForge could not expose the blue light filter on this machine.',
+    'PowerForge could not expose the blue light filter on this machine.',
   )
   const bootLogoDisabledReason = describeFeatureSupport(
     backendCapabilities?.bootLogo,
-    'Boot-logo apply requires the AeroForge service and an unambiguous EFI System Partition.',
+    'Boot-logo apply requires the PowerForge service and an unambiguous EFI System Partition.',
   )
   const smartChargeWritable = !smartChargeDisabledReason
   const usbPowerVisible = backendCapabilities?.usbPower.available ?? false
@@ -2232,7 +2232,7 @@ function App() {
   function pushDebugEvent(message: string) {
     const entry = `${formatDebugClock(new Date())} ${message}`
 
-    console.debug(`[AeroForge debug] ${entry}`)
+    console.debug(`[PowerForge debug] ${entry}`)
 
     const next = [entry, ...debugEventsRef.current].slice(0, 8)
     debugEventsRef.current = next
@@ -3009,11 +3009,11 @@ function App() {
       if (!resultSuperseded) {
         if (!processorPolicyEnabled) {
           setStatusMessage(
-            `${profileName} profile applied through the AeroForge service. CPU min/max writes were skipped by Settings.`,
+            `${profileName} profile applied through the PowerForge service. CPU min/max writes were skipped by Settings.`,
           )
         } else {
           setStatusMessage(
-        `${profileName} profile applied through the AeroForge service${
+        `${profileName} profile applied through the PowerForge service${
           liveControls?.processorStateReadback
             ? ` and verified as AC ${liveControls.processorStateReadback.ac.minPercent}/${liveControls.processorStateReadback.ac.maxPercent} • DC ${liveControls.processorStateReadback.dc.minPercent}/${liveControls.processorStateReadback.dc.maxPercent}.`
             : '.'
@@ -3292,7 +3292,7 @@ function App() {
     if (!serviceConnected) {
       setStatusMessage(
         options?.statusMessage ??
-          'Custom fan curves saved to the preview. Connect the AeroForge service to apply them on hardware.',
+          'Custom fan curves saved to the preview. Connect the PowerForge service to apply them on hardware.',
       )
       return
     }
@@ -3502,7 +3502,7 @@ function App() {
 
     const versionLabel = status.latestVersion
       ? `v${status.latestVersion}`
-      : status.latestTitle ?? 'New AeroForge release'
+      : status.latestTitle ?? 'New PowerForge release'
 
     try {
       await showUpdateNotification(versionLabel)
@@ -3848,7 +3848,7 @@ function App() {
     if (!serviceConnected) {
       setOcApplyState('live')
       setStatusMessage(
-        `Marked ${currentOcSlot.name} live in the preview only. Connect the AeroForge service to apply the GPU tuning on hardware.`,
+        `Marked ${currentOcSlot.name} live in the preview only. Connect the PowerForge service to apply the GPU tuning on hardware.`,
       )
       return
     }
@@ -3986,7 +3986,7 @@ function App() {
     setGpuOverclock({ ...defaultGpuOverclock })
     setOcApplyState('staged')
     setStatusMessage(
-      'GPU overclocking and voltage controls restored to the AeroForge daily baseline.',
+      'GPU overclocking and voltage controls restored to the PowerForge daily baseline.',
     )
     pulseControl('daily')
   }
@@ -4008,10 +4008,10 @@ function App() {
         <header className="topbar" ref={topbarRef}>
           <div className="topbar__brand">
             <div className="topbar__brand-mark">
-              <img src={aeroforgeMark} alt="" aria-hidden="true" />
+              <img src={powerforgeMark} alt="" aria-hidden="true" />
             </div>
             <div className="topbar__brand-copy">
-              <strong>AeroForge</strong>
+              <strong>PowerForge</strong>
               <span className="brand-subtitle">Control Center</span>
             </div>
           </div>
@@ -4093,7 +4093,7 @@ function App() {
             </aside>
 
             <section className="home-stage__focus">
-              <span className="eyebrow">AeroForge Control</span>
+              <span className="eyebrow">PowerForge Control</span>
               <h1>{powerHeadline}</h1>
               <p className="home-stage__subtitle">System Mode</p>
 
@@ -4556,7 +4556,7 @@ function App() {
                       <div className="power-oc-topline">
                         <div className="power-oc-brand">
                           <div className="power-oc-brand__mark">
-                            <img src={aeroforgeMark} alt="AeroForge tuner mark" />
+                            <img src={powerforgeMark} alt="PowerForge tuner mark" />
                           </div>
                           <div>
                             <span className="eyebrow">Tuner Deck</span>
@@ -4726,7 +4726,7 @@ function App() {
                           <div>
                             <strong>Check for Updates on Launch</strong>
                             <p>
-                              When enabled, AeroForge runs one published-release check after launch.
+                              When enabled, PowerForge runs one published-release check after launch.
                             </p>
                           </div>
 
@@ -4755,7 +4755,7 @@ function App() {
                             <p>{updateStatusDetail}</p>
                             {updateActionPending && (
                               <small className="settings-note__activity">
-                                Action in progress. Leave AeroForge open until this finishes.
+                                Action in progress. Leave PowerForge open until this finishes.
                               </small>
                             )}
                             {updateStatus?.stagedAssetName && (
@@ -4871,7 +4871,7 @@ function App() {
                             <strong>CPU Min/Max Writes</strong>
                             <p>
                               {processorStateControlEnabled
-                                ? 'AeroForge can change Windows processor minimum and maximum state when applying power profiles.'
+                                ? 'PowerForge can change Windows processor minimum and maximum state when applying power profiles.'
                                 : 'Firmware power modes still apply; Windows processor minimum and maximum state is left unchanged.'}
                             </p>
                           </div>
@@ -4893,8 +4893,8 @@ function App() {
                               {nvidiaTelemetryPending
                                 ? 'Applying the telemetry polling rule now.'
                                 : nvidiaTelemetryEnabled
-                                  ? 'AeroForge may read NVIDIA clocks, power, limits, and apply Whisper hints when Windows reports active dGPU work.'
-                                  : 'AeroForge skips NVIDIA polling and Whisper hints so the dGPU can stay idle; firmware fan and temperature readings remain available.'}
+                                  ? 'PowerForge may read NVIDIA clocks, power, limits, and apply Whisper hints when Windows reports active dGPU work.'
+                                  : 'PowerForge skips NVIDIA polling and Whisper hints so the dGPU can stay idle; firmware fan and temperature readings remain available.'}
                             </p>
                           </div>
 
@@ -4953,7 +4953,7 @@ function App() {
                                 : autoRefreshRateOnBatteryEnabled
                                   ? autoRefreshRateRestoreHz
                                     ? `Battery mode will use 60 Hz, then restore ${autoRefreshRateRestoreHz} Hz on AC power.`
-                                    : 'Battery mode will use 60 Hz when AeroForge detects unplugged power.'
+                                    : 'Battery mode will use 60 Hz when PowerForge detects unplugged power.'
                                   : 'Switches the display to 60 Hz on battery and restores the previous refresh rate on AC power.'}
                             </p>
                           </div>
@@ -5057,7 +5057,7 @@ function App() {
                             <strong>Boot Logo Customization</strong>
                             <p>
                               {bootLogoWritable
-                                ? 'Click a built-in AeroForge splash to apply it, or upload an image. AeroForge preserves GIF files and converts static images to firmware-safe JPEG before apply.'
+                                ? 'Click a built-in PowerForge splash to apply it, or upload an image. PowerForge preserves GIF files and converts static images to firmware-safe JPEG before apply.'
                                 : bootLogoStatusText}
                             </p>
                           </div>
@@ -5086,11 +5086,11 @@ function App() {
                               {bootLogoWritable
                                 ? selectedBootArt === 'custom'
                                   ? bootLogoPending
-                                    ? 'Applying custom splash through AeroForge'
-                                    : 'Custom splash applied through AeroForge'
+                                    ? 'Applying custom splash through PowerForge'
+                                    : 'Custom splash applied through PowerForge'
                                   : bootLogoPending
-                                    ? 'Applying bundled AeroForge splash through AeroForge'
-                                    : 'Click any AeroForge preset tile below to write it as the firmware splash.'
+                                    ? 'Applying bundled PowerForge splash through PowerForge'
+                                    : 'Click any PowerForge preset tile below to write it as the firmware splash.'
                                 : bootLogoStatusText}
                             </small>
                           </div>
@@ -5452,7 +5452,7 @@ function BootSplashPreview({ art, compact = false }: BootSplashPreviewProps) {
       }`}
     >
       <div className="boot-splash__glow" />
-      <img className="boot-splash__mark" src={aeroforgeMark} alt="" aria-hidden="true" />
+      <img className="boot-splash__mark" src={powerforgeMark} alt="" aria-hidden="true" />
       <div className="boot-splash__copy">
         <strong>{art.headline}</strong>
         <span>{art.subline}</span>

@@ -37,7 +37,7 @@ pub fn apply_fan_profile(
             None,
             Some(100),
             Some(100),
-            "Max fan profile requested through ROOT\\WMI AcerGamingFunction. AeroForge pairs the max behavior write with explicit 100% CPU and GPU fan targets because some Acer firmware only reaches full RPM when both paths are driven together.",
+            "Max fan profile requested through ROOT\\WMI AcerGamingFunction. PowerForge pairs the max behavior write with explicit 100% CPU and GPU fan targets because some Acer firmware only reaches full RPM when both paths are driven together.",
         ),
         FanProfileId::Custom => Err(
             "Custom fan mode requires explicit saved curves instead of a fallback fixed speed."
@@ -64,7 +64,7 @@ pub fn apply_custom_fan_curves(
     } else { 100 };
 
     let context = format!(
-        "Custom fan curves compressed to current-temperature targets: CPU {cpu_temp}C -> requested {requested_cpu_speed}% / applied {cpu_speed}%, GPU {gpu_temp}C -> requested {requested_gpu_speed}% / applied {gpu_speed}%. Zero-percent targets are allowed only at 50C or below; above that AeroForge keeps the {MIN_MANUAL_FAN_PERCENT}% firmware safety floor. AcerGamingFunction accepts direct per-fan target speeds, not a full curve table."
+        "Custom fan curves compressed to current-temperature targets: CPU {cpu_temp}C -> requested {requested_cpu_speed}% / applied {cpu_speed}%, GPU {gpu_temp}C -> requested {requested_gpu_speed}% / applied {gpu_speed}%. Zero-percent targets are allowed only at 50C or below; above that PowerForge keeps the {MIN_MANUAL_FAN_PERCENT}% firmware safety floor. AcerGamingFunction accepts direct per-fan target speeds, not a full curve table."
     );
 
     apply_custom_wmi_fan_control(
@@ -400,7 +400,7 @@ struct CustomFanStrategy {
 }
 
 fn select_custom_fan_strategy(paths: &ServicePaths) -> CustomFanStrategy {
-    if let Ok(value) = env::var("AEROFORGE_CUSTOM_FAN_STRATEGY") {
+    if let Ok(value) = env::var("POWERFORGE_CUSTOM_FAN_STRATEGY") {
         let normalized = value.trim().to_ascii_lowercase();
         if matches!(
             normalized.as_str(),
@@ -408,14 +408,14 @@ fn select_custom_fan_strategy(paths: &ServicePaths) -> CustomFanStrategy {
         ) {
             return CustomFanStrategy {
                 id: "custom-behavior-then-direct-speed",
-                reason: "AEROFORGE_CUSTOM_FAN_STRATEGY requested the Acer Custom fan behavior latch before direct speed writes.".into(),
+                reason: "POWERFORGE_CUSTOM_FAN_STRATEGY requested the Acer Custom fan behavior latch before direct speed writes.".into(),
                 behavior_input: Some(FAN_BEHAVIOR_CUSTOM_MIXED),
             };
         }
         if matches!(normalized.as_str(), "direct" | "direct-only" | "speed-only") {
             return CustomFanStrategy {
                 id: "custom-direct-speed-only",
-                reason: "AEROFORGE_CUSTOM_FAN_STRATEGY requested direct speed writes without a firmware behavior latch.".into(),
+                reason: "POWERFORGE_CUSTOM_FAN_STRATEGY requested direct speed writes without a firmware behavior latch.".into(),
                 behavior_input: None,
             };
         }

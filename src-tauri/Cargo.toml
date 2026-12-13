@@ -1,22 +1,22 @@
 [package]
-name = "aeroforge-control"
-version = "0.13.5"
+name = "powerforge-control"
+version = "0.1.0-alpha.1"
 description = "Premium laptop fan control and power management desktop shell."
 authors = ["Noah"]
 license = ""
 repository = ""
 edition = "2021"
 rust-version = "1.77.2"
-default-run = "aeroforge-control"
+default-run = "powerforge-control"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
-name = "aeroforge_control_lib"
+name = "powerforge_control_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "aeroforge-control"
+name = "powerforge-control"
 path = "src/main.rs"
 
 [[bin]]
@@ -24,11 +24,11 @@ name = "pipe_probe"
 path = "src/bin/pipe_probe.rs"
 
 [[bin]]
-name = "aeroforge-hotkey-helper"
+name = "powerforge-hotkey-helper"
 path = "src/bin/aeroforge_hotkey_helper.rs"
 
 [[bin]]
-name = "aeroforge-update-bridge"
+name = "powerforge-update-bridge"
 path = "src/bin/aeroforge_update_bridge.rs"
 
 [build-dependencies]

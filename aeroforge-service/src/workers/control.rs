@@ -170,9 +170,9 @@ pub fn apply_telemetry_settings(
     state::persist_telemetry_settings(paths, request.nvidia_telemetry_enabled)?;
 
     let detail = if request.nvidia_telemetry_enabled {
-        "NVIDIA telemetry polling enabled. AeroForge may read dGPU clocks, power, and limits when Windows reports active dGPU memory."
+        "NVIDIA telemetry polling enabled. PowerForge may read dGPU clocks, power, and limits when Windows reports active dGPU memory."
     } else {
-        "NVIDIA telemetry polling disabled. AeroForge will skip NVML and nvidia-smi reads so the dGPU can idle."
+        "NVIDIA telemetry polling disabled. PowerForge will skip NVML and nvidia-smi reads so the dGPU can idle."
     }
     .to_string();
 

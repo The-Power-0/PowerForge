@@ -18,8 +18,8 @@ use super::models::{
     TelemetrySnapshot,
 };
 
-const PIPE_PATH: &str = r"\\.\pipe\AeroForgeService";
-const SERVICE_NAME: &str = "AeroForgeService";
+const PIPE_PATH: &str = r"\\.\pipe\PowerForgeService";
+const SERVICE_NAME: &str = "PowerForgeService";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn default_true() -> bool {
@@ -450,7 +450,7 @@ fn service_state_dir() -> PathBuf {
     env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-        .join("AeroForge")
+        .join("PowerForge")
         .join("Service")
         .join("state")
 }

@@ -3,8 +3,8 @@
 version = 3
 
 [[package]]
-name = "aeroforge-service"
-version = "0.13.5"
+name = "powerforge-service"
+version = "0.1.0-alpha.1"
 dependencies = [
  "ctrlc",
  "libloading",

@@ -38,7 +38,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         tauri_control_state_present: tauri_config_path.exists(),
         service_state_root: paths.state_dir.display().to_string(),
         next_phase:
-            "Move AeroForge-owned settings behind a shared service contract instead of separate app-owned files.",
+            "Move PowerForge-owned settings behind a shared service contract instead of separate app-owned files.",
     };
 
     paths.publish("persistence", &snapshot)?;

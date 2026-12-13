@@ -53,7 +53,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         },
         boot_logo: feature(true, true),
         notes: vec![
-            "Service capabilities are now delivered over the AeroForge named pipe.".into(),
+            "Service capabilities are now delivered over the PowerForge named pipe.".into(),
             if acer_wmi_present {
                 "Power-profile application prefers AcerGamingFunction platform-profile misc-setting writes and then writes processor min/max state through Windows powercfg on the active scheme.".into()
             } else {
@@ -62,7 +62,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
             if acer_wmi_present && acer_fan_telemetry_present {
                 "Fan profile writes use direct ROOT\\WMI AcerGamingFunction ACPI calls; direct Acer fan RPM telemetry is available for verification on this machine.".into()
             } else if acer_wmi_present {
-                "Fan profile writes use direct ROOT\\WMI AcerGamingFunction ACPI calls, but direct Acer fan RPM telemetry is not available in the current session, so AeroForge can only confirm command acceptance and whatever temperatures GetGamingSysInfo exposes.".into()
+                "Fan profile writes use direct ROOT\\WMI AcerGamingFunction ACPI calls, but direct Acer fan RPM telemetry is not available in the current session, so PowerForge can only confirm command acceptance and whatever temperatures GetGamingSysInfo exposes.".into()
             } else {
                 "Fan profile and curve writes stay unavailable until AcerGamingFunction WMI responds.".into()
             },
@@ -74,7 +74,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
             } else {
                 "BatteryControl WMI was not detected in the current session. Smart-charge support must fall back to Acer Care Center if available.".into()
             },
-            "Smart charge is applied by AeroForgeService through direct BatteryControl WMI so normal user-session launches do not need elevation; blue light filter and auto-refresh still apply from the desktop backend.".into(),
+            "Smart charge is applied by PowerForgeService through direct BatteryControl WMI so normal user-session launches do not need elevation; blue light filter and auto-refresh still apply from the desktop backend.".into(),
             "Boot-logo apply uses a direct EFI System Partition write with strict FAT32 Windows boot-marker detection, app-owned backup, and post-write size verification.".into(),
         ],
     };

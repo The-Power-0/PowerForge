@@ -2,7 +2,7 @@ use crate::paths::ServicePaths;
 use serde::Serialize;
 use std::{env, process::Command};
 
-const NVIDIA_POWER_READBACK_ENV: &str = "AEROFORGE_ENABLE_NVIDIA_TELEMETRY";
+const NVIDIA_POWER_READBACK_ENV: &str = "POWERFORGE_ENABLE_NVIDIA_TELEMETRY";
 const MAX_REASONABLE_GPU_POWER_W: f32 = 250.0;
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -22,7 +22,7 @@ pub(crate) fn read_power_readback(paths: &ServicePaths) -> NvidiaPowerReadback {
         return NvidiaPowerReadback {
             source: "disabled",
             error: Some(
-                "NVIDIA power readback disabled by AeroForge NVIDIA Telemetry Polling. Enable Settings > NVIDIA Telemetry Polling or set AEROFORGE_ENABLE_NVIDIA_TELEMETRY=1 for diagnostics.".into(),
+                "NVIDIA power readback disabled by PowerForge NVIDIA Telemetry Polling. Enable Settings > NVIDIA Telemetry Polling or set POWERFORGE_ENABLE_NVIDIA_TELEMETRY=1 for diagnostics.".into(),
             ),
             ..Default::default()
         };

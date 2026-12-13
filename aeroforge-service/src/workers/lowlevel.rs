@@ -84,7 +84,7 @@ impl MsrProvider {
     fn detail(&self, sampled_processor_count: usize, logical_processor_count: usize) -> String {
         match self {
             Self::PawnIo(context) => format!(
-                "PawnIO MSR provider active from {}. RAPL telemetry is sampled through a restricted AeroForge module across {} logical processors.",
+                "PawnIO MSR provider active from {}. RAPL telemetry is sampled through a restricted PowerForge module across {} logical processors.",
                 context.module_path.display(),
                 logical_processor_count
             ),

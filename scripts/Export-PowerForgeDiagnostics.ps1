@@ -1,7 +1,7 @@
 # Read-only, single on-demand diagnostic call. No game interaction.
 [CmdletBinding()]
 param(
-  [string]$PipeName = 'AeroForgeService',
+  [string]$PipeName = 'PowerForgeService',
   [string]$Output = (Join-Path $env:USERPROFILE ("Desktop\PowerForge-Diagnostics-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss')))
 )
 $ErrorActionPreference='Stop'

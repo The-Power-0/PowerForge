@@ -14,7 +14,7 @@ use crate::{
     workers::{unix_timestamp, WorkerEvent, WorkerEventSender, WorkerRegistration, WorkerState},
 };
 
-const PIPE_PATH: &str = r"\\.\pipe\AeroForgeService";
+const PIPE_PATH: &str = r"\\.\pipe\PowerForgeService";
 
 pub fn registration() -> WorkerRegistration {
     WorkerRegistration::new("ipc-worker", run)

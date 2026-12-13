@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::json;
 
-const PIPE_PATH: &str = r"\\.\pipe\AeroForgeService";
+const PIPE_PATH: &str = r"\\.\pipe\PowerForgeService";
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let profile_id = std::env::args()

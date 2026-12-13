@@ -1,9 +1,9 @@
 [package]
-name = "aeroforge-service"
-version = "0.13.5"
+name = "powerforge-service"
+version = "0.1.0-alpha.1"
 edition = "2021"
 rust-version = "1.77.2"
-description = "Barebones AeroForge Windows service host for parallel hardware workers."
+description = "Barebones PowerForge Windows service host for parallel hardware workers."
 
 [dependencies]
 ctrlc = "3.4"

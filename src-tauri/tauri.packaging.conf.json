@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/Install-AeroForgeBundledService.ps1": "Install-PowerForgeBundledService.ps1",
+      "../aeroforge-service/target/release/powerforge-service.exe": "powerforge-service.exe",
+      "target/release/powerforge-hotkey-helper.exe": "powerforge-hotkey-helper.exe",
+      "../third_party/pawnio-modules/IntelMSR.bin": "IntelMSR.bin"
+    }
+  }
+}

@@ -3,8 +3,8 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $serviceManifest = Join-Path $projectRoot 'aeroforge-service\Cargo.toml'
 $tauriManifest = Join-Path $projectRoot 'src-tauri\Cargo.toml'
-$serviceExe = Join-Path $projectRoot 'aeroforge-service\target\release\aeroforge-service.exe'
-$helperExe = Join-Path $projectRoot 'src-tauri\target\release\aeroforge-hotkey-helper.exe'
+$serviceExe = Join-Path $projectRoot 'aeroforge-service\target\release\powerforge-service.exe'
+$helperExe = Join-Path $projectRoot 'src-tauri\target\release\powerforge-hotkey-helper.exe'
 $installerServiceScript = Join-Path $projectRoot 'src-tauri\resources\Install-AeroForgeBundledService.ps1'
 
 function Resolve-CargoPath {
@@ -31,12 +31,12 @@ $cargoPath = Resolve-CargoPath
 
 & $cargoPath build --release --manifest-path $serviceManifest
 if ($LASTEXITCODE -ne 0) {
-  throw 'Failed to build aeroforge-service.exe.'
+  throw 'Failed to build powerforge-service.exe.'
 }
 
-& $cargoPath build --release --manifest-path $tauriManifest --bin aeroforge-hotkey-helper
+& $cargoPath build --release --manifest-path $tauriManifest --bin powerforge-hotkey-helper
 if ($LASTEXITCODE -ne 0) {
-  throw 'Failed to build aeroforge-hotkey-helper.exe.'
+  throw 'Failed to build powerforge-hotkey-helper.exe.'
 }
 
 foreach ($requiredPath in @($serviceExe, $helperExe, $installerServiceScript)) {

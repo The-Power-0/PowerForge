@@ -15,9 +15,9 @@ use super::winring::{
     MSR_PKG_ENERGY_STATUS, MSR_PKG_POWER_LIMIT, MSR_RAPL_POWER_UNIT,
 };
 
-const PAWNIO_ENABLE_ENV: &str = "AEROFORGE_ENABLE_PAWNIO";
-const PAWNIO_DLL_ENV: &str = "AEROFORGE_PAWNIO_DLL";
-const PAWNIO_MODULE_ENV: &str = "AEROFORGE_PAWNIO_MODULE";
+const PAWNIO_ENABLE_ENV: &str = "POWERFORGE_ENABLE_PAWNIO";
+const PAWNIO_DLL_ENV: &str = "POWERFORGE_PAWNIO_DLL";
+const PAWNIO_MODULE_ENV: &str = "POWERFORGE_PAWNIO_MODULE";
 const PAWNIO_DEFAULT_MODULE_NAME: &str = "IntelMSR.bin";
 const IOCTL_READ_MSR: &str = "ioctl_read_msr";
 const IOCTL_WRITE_MSR: &str = "ioctl_write_msr";
@@ -52,7 +52,7 @@ impl PawnIoContext {
     pub fn load(paths: &ServicePaths) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let explicit_enabled = pawnio_env_flag().unwrap_or(false);
         if pawnio_env_disabled() {
-            return Err("PawnIO MSR/RAPL path is disabled by AEROFORGE_ENABLE_PAWNIO=0.".into());
+            return Err("PawnIO MSR/RAPL path is disabled by POWERFORGE_ENABLE_PAWNIO=0.".into());
         }
 
         let dll_path = match resolve_dll_path(paths) {
@@ -278,7 +278,7 @@ fn resolve_dll_path(
     }
 
     Err(format!(
-        "{PAWNIO_DLL_ENV} is not set, and PawnIOLib.dll was not found in AeroForge service drivers, Program Files, or System32."
+        "{PAWNIO_DLL_ENV} is not set, and PawnIOLib.dll was not found in PowerForge service drivers, Program Files, or System32."
     )
     .into())
 }

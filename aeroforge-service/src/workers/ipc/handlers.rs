@@ -154,9 +154,9 @@ fn build_service_status(
     let worker_problem = critical_worker_problem(&supervisor.workers);
     let connected = worker_problem.is_none();
     let detail = if let Some(problem) = worker_problem {
-        format!("Connected to the AeroForge service named-pipe host, but service controls are degraded: {problem}.")
+        format!("Connected to the PowerForge service named-pipe host, but service controls are degraded: {problem}.")
     } else {
-        "Connected to the AeroForge service named-pipe host.".into()
+        "Connected to the PowerForge service named-pipe host.".into()
     };
 
     Ok(json!({

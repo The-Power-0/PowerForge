@@ -25,8 +25,8 @@ type DynError = Box<dyn std::error::Error + Send + Sync>;
 const UPDATE_REPO_SLUG: &str = "The-Power-0/PowerForge";
 const UPDATE_STATE_FILE: &str = "update-state.json";
 const UPDATES_DIR_NAME: &str = "updates";
-const SETUP_ASSET_PREFIX: &str = "AeroForge-Control-Setup-";
-const PORTABLE_ASSET_PREFIX: &str = "AeroForge-Control-Portable-";
+const SETUP_ASSET_PREFIX: &str = "PowerForge-Control-Setup-";
+const PORTABLE_ASSET_PREFIX: &str = "PowerForge-Control-Portable-";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct UpdaterStore {
@@ -163,7 +163,7 @@ pub fn launch_staged_install(store: &UpdaterStore) -> Result<UpdateStatus, DynEr
 
         status.can_install_update = true;
         status.detail =
-            "Setup installer launched. Approve any Windows prompts and follow the installer. If the installer asks to close AeroForge, close this window.".into();
+            "Setup installer launched. Approve any Windows prompts and follow the installer. If the installer asks to close PowerForge, close this window.".into();
         status.last_error = None;
         return store.save_status(status);
     }
@@ -200,7 +200,7 @@ pub fn launch_staged_install(store: &UpdaterStore) -> Result<UpdateStatus, DynEr
     );
     if !staged_exe.exists() {
         return Err(io::Error::other(
-            "The staged ZIP did not contain a runnable AeroForge executable.",
+            "The staged ZIP did not contain a runnable PowerForge executable.",
         )
         .into());
     }
@@ -236,7 +236,7 @@ pub fn launch_staged_install(store: &UpdaterStore) -> Result<UpdateStatus, DynEr
 
     status.can_install_update = true;
     status.detail =
-        "Portable updater launched. AeroForge will close so the updater can replace the portable files.".into();
+        "Portable updater launched. PowerForge will close so the updater can replace the portable files.".into();
     status.last_error = None;
     store.save_status(status)
 }
@@ -289,7 +289,7 @@ fn resolve_update_candidate(
                 )
             } else {
                 format!(
-                    "AeroForge is already on {}. Latest published update asset is {}.",
+                    "PowerForge is already on {}. Latest published update asset is {}.",
                     latest_version, asset.name
                 )
             }
@@ -393,7 +393,7 @@ fn github_client() -> Result<Client, DynError> {
     let mut headers = HeaderMap::new();
     headers.insert(
         USER_AGENT,
-        HeaderValue::from_static("AeroForgeControlUpdater/0.11.0"),
+        HeaderValue::from_static("PowerForgeControlUpdater/0.11.0"),
     );
     headers.insert(
         ACCEPT,
@@ -628,7 +628,7 @@ fn extract_zip(zip_path: &Path, destination: &Path) -> Result<(), DynError> {
 }
 
 fn ensure_writable_directory(path: &Path) -> Result<(), DynError> {
-    let probe = path.join(".aeroforge-update-probe");
+    let probe = path.join(".powerforge-update-probe");
     fs::write(&probe, [])?;
     fs::remove_file(probe)?;
     Ok(())
@@ -682,7 +682,7 @@ $deadline = (Get-Date).AddMinutes(2)
 
 while (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) {
   if ((Get-Date) -gt $deadline) {
-    throw 'Timed out waiting for AeroForge to exit before update.'
+    throw 'Timed out waiting for PowerForge to exit before update.'
   }
   Start-Sleep -Milliseconds 500
 }

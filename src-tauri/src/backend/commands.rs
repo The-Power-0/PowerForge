@@ -206,11 +206,11 @@ fn show_desktop_update_notification(version_label: &str) -> Result<(), String> {
 
     let version = normalize_notification_text(version_label, 80);
     let body = if version.is_empty() {
-        "A new AeroForge build is ready to download.".to_string()
+        "A new PowerForge build is ready to download.".to_string()
     } else {
         format!("{version} is ready to download.")
     };
-    let script = build_windows_notification_script("AeroForge update available", &body);
+    let script = build_windows_notification_script("PowerForge update available", &body);
 
     std::process::Command::new("powershell.exe")
         .args([
@@ -251,7 +251,7 @@ try {{
   [void]$textNodes.Item(0).AppendChild($xml.CreateTextNode($title))
   [void]$textNodes.Item(1).AppendChild($xml.CreateTextNode($body))
   $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('AeroForge Control').Show($toast)
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('PowerForge Control').Show($toast)
   exit 0
 }} catch {{
   try {{

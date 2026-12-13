@@ -9,7 +9,7 @@ use crate::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const BATTERY_CONTROL_RESULT_PREFIX: &str = "AEROFORGE_BATTERY_CONTROL_RESULT:";
+const BATTERY_CONTROL_RESULT_PREFIX: &str = "POWERFORGE_BATTERY_CONTROL_RESULT:";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,13 +48,13 @@ pub fn apply_smart_charging(
     let battery_healthy = if output.health_status == 1 { 0 } else { 1 };
     let detail = if request.enabled {
         format!(
-            "Applied optimized charging through AeroForgeService direct BatteryControl WMI. Health limiter status {} keeps the 80% ceiling active. {}",
+            "Applied optimized charging through PowerForgeService direct BatteryControl WMI. Health limiter status {} keeps the 80% ceiling active. {}",
             output.health_status,
             battery_control_attempt_detail(&output)
         )
     } else {
         format!(
-            "Applied full battery charging through AeroForgeService direct BatteryControl WMI. Health limiter status {} allows full charge. {}",
+            "Applied full battery charging through PowerForgeService direct BatteryControl WMI. Health limiter status {} allows full charge. {}",
             output.health_status,
             battery_control_attempt_detail(&output)
         )
@@ -268,9 +268,9 @@ param([byte]$status)
 $battery = Get-CimInstance -Namespace root\wmi -ClassName BatteryControl -ErrorAction Stop | Select-Object -First 1
 if (-not $battery) { throw 'BatteryControl instance was not found.' }
 
-function Emit-AeroForgeResult {
+function Emit-PowerForgeResult {
   param($Payload)
-  Write-Output ('AEROFORGE_BATTERY_CONTROL_RESULT:' + ($Payload | ConvertTo-Json -Compress -Depth 8))
+  Write-Output ('POWERFORGE_BATTERY_CONTROL_RESULT:' + ($Payload | ConvertTo-Json -Compress -Depth 8))
   exit 0
 }
 
@@ -284,7 +284,7 @@ $setAnv = Invoke-CimMethod -InputObject $battery -MethodName SetBatteryHealthCon
     uReservedIn = [byte[]](0,0,0,0,0)
 } -ErrorAction Stop
 if ($setAnv.ReturnValue) {
-    Emit-AeroForgeResult ([ordered]@{
+    Emit-PowerForgeResult ([ordered]@{
         requestedHealthStatus = [int]$status
         healthStatus = [int]$status
         setAttempt = 'battery1-health-byte0-anv16x41-direct'
@@ -459,7 +459,7 @@ foreach ($attempt in $attempts) {
     $health = if ($null -ne $match.health) { [int]$match.health } else { -1 }
     if ($match.ok) {
       $read = $match.read
-      Emit-AeroForgeResult ([ordered]@{
+      Emit-PowerForgeResult ([ordered]@{
         requestedHealthStatus = [int]$status
         healthStatus = $health
         setAttempt = $attempt.Name
@@ -495,7 +495,7 @@ foreach ($attempt in $functionDataAttempts) {
     $health = if ($null -ne $match.health) { [int]$match.health } else { -1 }
     if ($match.ok) {
       $read = $match.read
-      Emit-AeroForgeResult ([ordered]@{
+      Emit-PowerForgeResult ([ordered]@{
         requestedHealthStatus = [int]$status
         healthStatus = [int]$status
         setAttempt = $attempt.Name
@@ -587,7 +587,7 @@ fn parse_battery_control_result<T: DeserializeOwned>(
         })
         .ok_or_else(|| {
             io::Error::other(format!(
-                "PowerShell output did not contain an AeroForge BatteryControl result line: {}",
+                "PowerShell output did not contain an PowerForge BatteryControl result line: {}",
                 text.trim()
             ))
         })?
@@ -611,7 +611,7 @@ mod tests {
         let parsed = parse_battery_control_result::<Probe>(
             br#"noise
 A stray object that must be ignored: {"healthStatus":0}
-AEROFORGE_BATTERY_CONTROL_RESULT:{"healthStatus":1}
+POWERFORGE_BATTERY_CONTROL_RESULT:{"healthStatus":1}
 "#,
         )
         .unwrap();

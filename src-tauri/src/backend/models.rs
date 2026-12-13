@@ -332,7 +332,7 @@ fn default_waiting_fan_apply_detail() -> String {
 }
 
 fn default_waiting_boot_logo_apply_detail() -> String {
-    "Boot-logo apply is ready. AeroForge will write only after EFI partition preflight, backup, and verification pass.".into()
+    "Boot-logo apply is ready. PowerForge will write only after EFI partition preflight, backup, and verification pass.".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

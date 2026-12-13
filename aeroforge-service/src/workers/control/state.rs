@@ -201,7 +201,7 @@ pub fn persist_boot_logo_apply_error(
     snapshot.boot_logo_apply_supported = true;
     snapshot.last_boot_logo_error = Some(detail.into());
     snapshot.last_boot_logo_apply_detail = format!(
-        "The most recent boot-logo apply attempt failed before AeroForge completed the EFI write. {detail}"
+        "The most recent boot-logo apply attempt failed before PowerForge completed the EFI write. {detail}"
     );
     persist_snapshot(paths, &snapshot)
 }

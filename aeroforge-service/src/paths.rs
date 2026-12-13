@@ -55,7 +55,7 @@ impl ServicePaths {
         let program_data = env::var_os("ProgramData")
             .map(PathBuf::from)
             .ok_or("ProgramData is not set")?;
-        let root = program_data.join("AeroForge").join("Service");
+        let root = program_data.join("PowerForge").join("Service");
         let logs_dir = root.join("logs");
         let state_dir = root.join("state");
 

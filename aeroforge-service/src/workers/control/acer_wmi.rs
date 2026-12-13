@@ -285,9 +285,9 @@ fn invoke_acer_gaming_u64_method_cim(
     com_error: String,
 ) -> Result<AcerWmiMethodResult, Box<dyn std::error::Error + Send + Sync>> {
     let script = r#"
-$method = $env:AEROFORGE_CIM_METHOD
-$inputValue = [UInt64]$env:AEROFORGE_CIM_INPUT
-if ([string]::IsNullOrWhiteSpace($method)) { throw 'AEROFORGE_CIM_METHOD was not provided.' }
+$method = $env:POWERFORGE_CIM_METHOD
+$inputValue = [UInt64]$env:POWERFORGE_CIM_INPUT
+if ([string]::IsNullOrWhiteSpace($method)) { throw 'POWERFORGE_CIM_METHOD was not provided.' }
 $gaming = Get-CimInstance -Namespace root\wmi -ClassName AcerGamingFunction -ErrorAction Stop | Select-Object -First 1
 if (-not $gaming) { throw 'AcerGamingFunction instance was not found.' }
 if ($inputValue -le [UInt32]::MaxValue) {
@@ -307,8 +307,8 @@ if ($null -ne $result.gmOutput) {
 
     let output = Command::new("powershell")
         .creation_flags(CREATE_NO_WINDOW)
-        .env("AEROFORGE_CIM_METHOD", method)
-        .env("AEROFORGE_CIM_INPUT", input.to_string())
+        .env("POWERFORGE_CIM_METHOD", method)
+        .env("POWERFORGE_CIM_INPUT", input.to_string())
         .args([
             "-NoProfile",
             "-ExecutionPolicy",

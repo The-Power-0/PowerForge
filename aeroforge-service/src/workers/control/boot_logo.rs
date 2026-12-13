@@ -130,7 +130,7 @@ fn write_logo_to_esp(
     let target_path = target_dir.join(staged.format.target_file_name());
     let alternate_path = target_dir.join(staged.format.alternate_file_name());
     let temp_path = target_dir.join(format!(
-        ".{}.aeroforge-write",
+        ".{}.powerforge-write",
         staged.format.target_file_name()
     ));
 
@@ -361,7 +361,7 @@ fn stage_logo_pair(
     let target_path = target_dir.join(staged.format.target_file_name());
     let alternate_path = target_dir.join(staged.format.alternate_file_name());
     let temp_path = target_dir.join(format!(
-        ".{}.aeroforge-{}-write",
+        ".{}.powerforge-{}-write",
         staged.format.target_file_name(),
         stage_name
     ));
@@ -511,7 +511,7 @@ mod platform {
         match candidates.len() {
             1 => Ok(candidates.remove(0)),
             0 => Err(format!(
-                "No safe EFI System Partition candidate found after inspecting {inspected} volumes. AeroForge requires a FAT32 system volume containing Windows EFI boot markers before writing a boot logo."
+                "No safe EFI System Partition candidate found after inspecting {inspected} volumes. PowerForge requires a FAT32 system volume containing Windows EFI boot markers before writing a boot logo."
             )
             .into()),
             _ => Err(format!(

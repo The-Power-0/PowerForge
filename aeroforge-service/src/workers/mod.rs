@@ -312,7 +312,7 @@ fn persist_supervisor_snapshot(
     workers: &BTreeMap<String, WorkerStatusSnapshot>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let snapshot = SupervisorSnapshot {
-        service: "AeroForgeService",
+        service: "PowerForgeService",
         worker_count: workers.len(),
         updated_at_unix: unix_timestamp(),
         workers: workers.values().cloned().collect(),
