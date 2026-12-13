@@ -71,8 +71,16 @@ pub fn persist_default_snapshot(
     if paths.live("control").is_ok() {
         return Ok(());
     }
-    let snapshot = load_snapshot(paths)?;
-    if !paths.worker_snapshot("control").exists() {
+    let mut snapshot = load_snapshot(paths)?;
+    if !paths.worker_snapshot("control").try_exists()? {
+        // Explicit staging only, never read another service's live files as SYSTEM.
+        let staged = paths.state_dir.join("import-aeroforge-control.json");
+        if staged.try_exists()? {
+            let imported = crate::paths::migration::import(
+                &staged, &paths.state_dir, serde_json::to_value(&snapshot)?,
+            )?;
+            snapshot = serde_json::from_value(imported)?;
+        }
         write_snapshot_atomically(&paths.worker_snapshot("control"), &serde_json::to_string_pretty(&snapshot)?)?;
     }
     paths.publish("control", &snapshot)

@@ -10,12 +10,8 @@
     "preview": "vite preview",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "portable:prep": "powershell -ExecutionPolicy Bypass -File scripts/Make-Portable.ps1",
-    "portable:build": "tauri build && powershell -ExecutionPolicy Bypass -File scripts/Make-Portable.ps1",
     "service:build": "cargo build --release --manifest-path aeroforge-service/Cargo.toml",
-    "service:console": "cargo run --manifest-path aeroforge-service/Cargo.toml -- --console",
-    "startup:install": "powershell -ExecutionPolicy Bypass -File scripts/Install-PowerForgeStartup.ps1",
-    "startup:uninstall": "powershell -ExecutionPolicy Bypass -File scripts/Uninstall-PowerForgeStartup.ps1"
+    "service:console": "cargo run --manifest-path aeroforge-service/Cargo.toml -- --console"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.10.1",

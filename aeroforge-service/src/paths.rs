@@ -1,3 +1,5 @@
+#[path = "migration.rs"]
+pub mod migration;
 use std::{
     env, fs,
     fs::OpenOptions,
