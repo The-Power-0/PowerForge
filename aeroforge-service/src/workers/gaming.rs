@@ -59,6 +59,8 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config = load(&paths);
     let mut active = false;
+    let mut last_detection = None;
+    let mut published = false;
     while !stop.load(Ordering::SeqCst) {
         let detection = match config.mode {
             Mode::Off => Some(false),
@@ -66,7 +68,10 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
             Mode::Auto => game_running(&config.games),
         };
         active = detection.unwrap_or(active);
-        paths.publish("gaming", &serde_json::json!({
+        if !published || last_detection != detection {
+            published = true;
+            last_detection = detection;
+            paths.publish("gaming", &serde_json::json!({
             "active": active, "mode": config.mode, "games": &config.games,
             "detectionAvailable": detection.is_some(),
         }))?;
@@ -74,7 +79,10 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
             worker: "gaming-worker", state: WorkerState::Running, message: None,
             interval_seconds: 5, timestamp_unix: unix_timestamp(),
         });
-        sleep_until_next_tick(Duration::from_secs(5), &stop);
+        }
+        // Static modes need no periodic process scans or snapshot serialization.
+        let interval = if config.mode == Mode::Auto { 5 } else { 60 };
+        sleep_until_next_tick(Duration::from_secs(interval), &stop);
     }
     Ok(())
 }
