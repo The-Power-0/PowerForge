@@ -47,6 +47,8 @@ impl ServicePaths {
         serde_json::json!({
             "serviceUptimeMs": self.started.elapsed().as_millis(),
             "snapshotAgeMs": ages,
+            "nvidia": self.live("nvidiaStatus").ok(),
+            "fanStartup": self.live("fanStartup").ok(),
             "timings": timings
         })
     }

@@ -221,16 +221,17 @@ fn run(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     state::persist_default_snapshot(&paths)?;
     let startup = std::time::Instant::now();
-    let restore = restore_startup_state(&paths);
+    let restore = restore_fans_with_retry(&paths, &stop_flag);
     paths.record_timing("control-startup-restore", startup.elapsed());
-    if let Err(error) = restore {
+    if let Err(ref error) = restore {
         let _ = write_log_line(
             &paths.component_log("control-worker"),
             "ERROR",
-            &format!("Startup restore failed and will be retried by the periodic worker: {error}"),
+            &format!("Startup fan retries exhausted: {error}"),
         );
     }
 
+    paths.publish("fanStartup", &serde_json::json!({"ready": restore.is_ok()}))?;
     run_periodic_worker(
         WORKER_NAME,
         SAMPLE_INTERVAL,
@@ -330,7 +331,30 @@ fn custom_fan_refresh_due(last_applied_at_unix: Option<u64>) -> bool {
     unix_timestamp().saturating_sub(last_applied_at_unix) >= CUSTOM_FAN_REFRESH_INTERVAL_SECS
 }
 
-fn restore_startup_state(
+// Runs once on a separate host-owned thread. Never delay the custom fan loop for NVML.
+pub(super) fn restore_optional_power(
+    paths: ServicePaths,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    for _ in 0..60 {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) { return; }
+        if let Ok(status) = paths.live("fanStartup") {
+            if status["ready"] != true { return; }
+            let started = std::time::Instant::now();
+            let result = restore_startup_power(&paths);
+            paths.record_timing("startup-power", started.elapsed());
+            if let Err(err) = result {
+                let _ = write_log_line(&paths.component_log("control-power"), "ERROR", &err.to_string());
+            }
+            // A platform profile can reset fans. Always reload under the fan lock.
+            let _ = restore_fans_with_retry(&paths, &stop);
+            return;
+        }
+        super::sleep_until_next_tick(std::time::Duration::from_millis(250), &stop);
+    }
+}
+
+fn restore_startup_power(
     paths: &ServicePaths,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let power_guard = POWER_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
@@ -385,6 +409,25 @@ fn restore_startup_state(
     }
 
     drop(power_guard);
+    Ok(())
+}
+
+fn restore_fans_with_retry(
+    paths: &ServicePaths,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    for delay in [0, 250, 500, 1000, 2000, 4000] {
+        super::sleep_until_next_tick(std::time::Duration::from_millis(delay), stop);
+        if stop.load(std::sync::atomic::Ordering::SeqCst) { return Err("Stopping".into()); }
+        let started = std::time::Instant::now();
+        let result = restore_latest_fans(paths);
+        paths.record_timing("fan-startup-attempt", started.elapsed());
+        if result.is_ok() || delay == 4000 { return result; }
+    }
+    unreachable!()
+}
+
+fn restore_latest_fans(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _fan_apply_guard = FAN_APPLY_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
@@ -416,6 +459,7 @@ fn restore_startup_state(
                         let detail = format!("Startup custom fan restore failed: {error}");
                         let _ =
                             write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+                        return Err(error);
                     }
                 }
             } else {
@@ -424,6 +468,7 @@ fn restore_startup_state(
                     "WARN",
                     "Startup fan restore skipped: Custom was active but no saved curve was present.",
                 );
+                return Err("Missing saved custom curve".into());
             }
         }
         _ => match fan::apply_fan_profile(
@@ -443,6 +488,7 @@ fn restore_startup_state(
             Err(error) => {
                 let detail = format!("Startup fan restore failed: {error}");
                 let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+                return Err(error);
             }
         },
     }

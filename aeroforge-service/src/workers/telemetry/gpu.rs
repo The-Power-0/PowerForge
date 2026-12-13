@@ -203,6 +203,10 @@ pub fn read_gpu_snapshot(paths: &ServicePaths) -> GpuSnapshot {
     // Scan every 5 s.  Checks the loaded module list of every running process
     // for NVIDIA dGPU-specific DLLs (D3D, OpenGL, Vulkan, CUDA UMDs).
     // This is a pure CPU operation — the GPU is never contacted.
+    if scan_due && paths.live("gaming").ok().and_then(|v| v["active"].as_bool()).unwrap_or(false) {
+        // Do not enumerate game modules or force a sleeping adapter awake.
+        return GpuSnapshot::default();
+    }
     if scan_due {
         {
             cache.lock().expect("gpu cache lock").last_process_scan = Some(now);

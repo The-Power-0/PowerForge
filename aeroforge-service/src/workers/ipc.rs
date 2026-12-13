@@ -76,6 +76,9 @@ fn handle_client(
     }
 
     let response = match serde_json::from_str::<PipeRequest>(&line) {
+        Ok(PipeRequest::ApplyBootLogo { .. }) => PipeResponse::Error {
+            message: "EFI writes are disabled on the interactive control pipe.".into(),
+        },
         Ok(request) => {
             let started = std::time::Instant::now();
             let metric = match &request {

@@ -86,7 +86,20 @@ impl ServiceHost {
             event_tx.clone(),
         )?);
 
+
+        handles.push(spawn_worker(
+            telemetry::gpu_registration(),
+            self.paths.clone(),
+            self.stop_flag.clone(),
+            event_tx.clone(),
+        )?);
         drop(event_tx);
+        let power_paths = self.paths.clone();
+        let power_stop = self.stop_flag.clone();
+        if let Ok(handle) = thread::Builder::new().name("startup-power".into())
+            .spawn(move || control::restore_optional_power(power_paths, power_stop)) {
+            handles.push(handle);
+        }
 
         handles.push(spawn_supervisor(
             self.paths.clone(),
@@ -347,7 +360,9 @@ pub fn run_periodic_worker(
             interval_seconds: interval.as_secs(),
             timestamp_unix: unix_timestamp(),
         });
-        let next_interval = if name == "telemetry-worker" && gaming::reduced_polling(&paths) {
+        let next_interval = if name == "gpu-worker" && gaming::reduced_polling(&paths) {
+            Duration::from_secs(3)
+        } else if name == "telemetry-worker" && gaming::reduced_polling(&paths) {
             Duration::from_secs(1)
         } else { interval };
         sleep_until_next_tick(next_interval, &stop_flag);

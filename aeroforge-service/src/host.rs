@@ -26,6 +26,7 @@ use crate::{
 define_windows_service!(ffi_service_main, service_main);
 
 pub fn run_console_host() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ensure_controller_exclusive()?;
     let paths = ServicePaths::discover()?;
     let shutdown_log = paths.clone();
     write_log_line(
@@ -80,6 +81,7 @@ fn service_main(_arguments: Vec<OsString>) {
 }
 
 fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ensure_controller_exclusive()?;
     let paths = ServicePaths::discover()?;
     write_log_line(
         &paths.service_log(),
@@ -145,3 +147,23 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 
 const SERVICE_NAME: &str = "PowerForgeService";
+
+// Refuse ambiguous ownership, including SCM access failures or pending transitions.
+fn ensure_controller_exclusive() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use windows_service::{
+        service::{ServiceAccess, ServiceStartType},
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    match manager.open_service("AeroForgeService", ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS) {
+        Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => Ok(()),
+        Err(e) => Err(e.into()),
+        Ok(service) => {
+            if service.query_config()?.start_type != ServiceStartType::Disabled
+                || service.query_status()?.current_state != ServiceState::Stopped {
+                return Err("AeroForgeService must be stopped and disabled before PowerForge can start".into());
+            }
+            Ok(())
+        }
+    }
+}

@@ -111,7 +111,26 @@ fn read_gpu_snapshot(paths: &ServicePaths) -> models::GpuSnapshot {
         return models::GpuSnapshot::default();
     }
 
-    gpu::read_gpu_snapshot(paths)
+    paths.live_fresh("gpuCache", std::time::Duration::from_secs(4))
+        .ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+
+pub fn gpu_registration() -> WorkerRegistration {
+    WorkerRegistration::new("gpu-worker", |paths, stop, events| {
+        run_periodic_worker("gpu-worker", std::time::Duration::from_secs(1),
+            paths, stop, events, gpu_tick)
+    })
+}
+
+fn gpu_tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let enabled = nvidia_telemetry_enabled(paths);
+    // Never let an optional driver call stall firmware temperatures or fan refresh.
+    let snapshot = if enabled { gpu::read_gpu_snapshot(paths) } else { models::GpuSnapshot::default() };
+    let status = if !enabled { "disabled" } else if snapshot.temp_c.is_some() || snapshot.usage_percent.is_some() {
+        "sampled"
+    } else { "idle-or-unavailable" };
+    paths.publish("gpuCache", &snapshot)?;
+    paths.publish("nvidiaStatus", &status)
 }
 
 fn nvidia_telemetry_enabled(paths: &ServicePaths) -> bool {
