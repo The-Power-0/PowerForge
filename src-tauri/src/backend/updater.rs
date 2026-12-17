@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWN
 
 type DynError = Box<dyn std::error::Error + Send + Sync>;
 
-const UPDATE_REPO_SLUG: &str = "noahcabral/aeroforge-nitrosense-alternative";
+const UPDATE_REPO_SLUG: &str = "The-Power-0/PowerForge";
 const UPDATE_STATE_FILE: &str = "update-state.json";
 const UPDATES_DIR_NAME: &str = "updates";
 const SETUP_ASSET_PREFIX: &str = "AeroForge-Control-Setup-";

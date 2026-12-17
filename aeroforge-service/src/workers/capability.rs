@@ -79,10 +79,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         ],
     };
 
-    std::fs::write(
-        paths.worker_snapshot("capabilities"),
-        serde_json::to_string_pretty(&snapshot)?,
-    )?;
+    paths.publish("capabilities", &snapshot)?;
 
     Ok(())
 }

@@ -43,8 +43,7 @@ pub fn get_service_status(_state: State<'_, BackendState>) -> ServiceStatus {
 #[tauri::command]
 pub fn get_capability_snapshot(state: State<'_, BackendState>) -> CapabilitySnapshot {
     let desktop = state.capabilities();
-    service_pipe::fetch_cached_capabilities()
-        .or_else(|_| service_pipe::fetch_capabilities())
+    service_pipe::fetch_capabilities()
         .map(|service| merge_capabilities(desktop.clone(), service))
         .unwrap_or(desktop)
 }
@@ -56,8 +55,7 @@ pub fn get_control_snapshot(state: State<'_, BackendState>) -> ControlSnapshot {
 
 #[tauri::command]
 pub fn get_telemetry_snapshot(state: State<'_, BackendState>) -> TelemetrySnapshot {
-    let mut telemetry = service_pipe::fetch_cached_telemetry()
-        .or_else(|_| service_pipe::fetch_telemetry())
+    let mut telemetry = service_pipe::fetch_telemetry()
         .unwrap_or_else(|_| state.telemetry());
 
     refresh_cpu_clock_if_missing(&mut telemetry);
@@ -66,26 +64,22 @@ pub fn get_telemetry_snapshot(state: State<'_, BackendState>) -> TelemetrySnapsh
 }
 
 #[tauri::command]
-pub fn get_backend_poll_snapshot(state: State<'_, BackendState>) -> BackendPollSnapshot {
+pub async fn get_backend_poll_snapshot(state: State<'_, BackendState>) -> Result<BackendPollSnapshot, String> {
+    let fallback = state.telemetry();
+    tauri::async_runtime::spawn_blocking(move || read_backend_poll_snapshot(fallback))
+        .await.map_err(|error| error.to_string())
+}
+
+fn read_backend_poll_snapshot(fallback: TelemetrySnapshot) -> BackendPollSnapshot {
     let total_started = Instant::now();
 
-    let service_started = Instant::now();
-    let service = service_pipe::fetch_fast_service_status();
-    let service_ms = elapsed_ms(service_started);
-
-    let telemetry_started = Instant::now();
-    let mut telemetry =
-        service_pipe::fetch_cached_telemetry().unwrap_or_else(|_| state.telemetry());
-    refresh_cpu_clock_if_missing(&mut telemetry);
-    let telemetry_ms = elapsed_ms(telemetry_started);
-
-    let live_controls_started = Instant::now();
-    let live_controls = if service.connected {
-        service_pipe::fetch_cached_live_controls().ok()
-    } else {
-        None
+    let (service, telemetry, live_controls) = match service_pipe::fetch_poll_snapshot() {
+        Ok(poll) => (poll.service, poll.telemetry.unwrap_or_else(|| fallback.clone()), poll.live_controls),
+        Err(error) => (service_pipe::fetch_cached_service_status(&error.to_string()), fallback, None),
     };
-    let live_controls_ms = elapsed_ms(live_controls_started);
+    let service_ms = elapsed_ms(total_started);
+    let telemetry_ms = 0.0;
+    let live_controls_ms = 0.0;
 
     BackendPollSnapshot {
         service,
@@ -121,7 +115,7 @@ pub fn get_live_control_snapshot(
 
 #[tauri::command]
 pub fn get_backend_bootstrap(state: State<'_, BackendState>) -> BackendBootstrap {
-    let poll = get_backend_poll_snapshot(state.clone());
+    let poll = read_backend_poll_snapshot(state.telemetry());
 
     BackendBootstrap {
         shell: shell_status(),

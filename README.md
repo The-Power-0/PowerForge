@@ -1,6 +1,11 @@
-# AeroForge Control
+# PowerForge (development preview)
 
-## Bug Reports And Feedback
+
+PowerForge is a development fork of [AeroForge](https://github.com/Faxcon/aeroforge-nitrosense-alternative-testing), focused on low-overhead monitoring and responsive fan control on Acer Nitro laptops. All upstream attribution and third-party notices are retained.
+
+**Status:** experimental source; not a released or hardware-validated installer. The service and executable identifiers still match AeroForge. Do not install PowerForge alongside an existing controller. The upstream repository does not currently declare a project-wide license; public binary redistribution is pending clarification. See [development status](docs/DEVELOPMENT-STATUS.md).
+
+## Upstream Bug Reports And Feedback
 
 If AeroForge breaks, behaves oddly, or you want to report a bug or leave feedback, go here first:
 
@@ -181,3 +186,9 @@ powershell -ExecutionPolicy Bypass -File scripts/Uninstall-AeroForgeService.ps1
 ```
 
 The install script registers `AeroForgeService` with delayed automatic startup so the service does not race early-boot NVIDIA initialization.
+
+## PowerForge development checkpoint
+
+This experimental branch investigates lower overhead and more reliable fan control.
+It is not an installable or publicly released PowerForge build. See
+[development audit, benchmarking and safety gates](docs/POWERFORGE-DEVELOPMENT.md).
