@@ -32,7 +32,7 @@ The public description says open source, but the root project has no license fil
 
 ## Build verification and outstanding work
 
-The initial Windows validation workflow passed before rebranding. Recheck the latest commit in Actions for native executable and NSIS results. CI does not install or publish the candidate. NSIS preinstall deliberately aborts. No real hardware, CS2 or Defender result has been established.
+The initial Windows validation workflow passed before rebranding. Recheck the latest commit in Actions for native executable and NSIS results. CI does not install or publish the candidate. NSIS preinstall now checks for existing AeroForge and known controller processes, and prompts to remove machine-wide NitroSense installations, failing closed if removal does not succeed. No real hardware, CS2 or Defender result has been established.
 
 The service, registry, runtime paths, named pipe, GUI and Windows icons use the PowerForge identity. Historical source paths and legacy scripts may still refer to AeroForge. Do not run old installer, portable or uninstall scripts. The startup check rejects an installed AeroForgeService unless stopped and disabled; it does not prevent another controller from being started later. EFI boot-logo writes are blocked on the interactive pipe.
 
@@ -67,7 +67,7 @@ The benchmark must compare repeated trials and report average FPS, p99/p99.9 fra
 - P0: bounded asynchronous named-pipe server and client deadlines; per-operation authorization, peer identity and local ACL review; reject malformed and stalled clients. Keep boot/EFI and privileged operations separate.
 - P0: fan command queue with monotonic request IDs and dedicated worker; acknowledged vs accepted vs measured states, no stale UI updates; explicit cold boot/suspend recovery and hardware interface retry.
 - P0: isolate NVIDIA-dependent startup work from fan readiness; investigate power profile reset interactions and old driver race; cold boot and resume tests.
-- P0: migration preflight (backup approved settings only, disable/stop prior service, verify no running controller, restore on failure); no automatic NitroSense removal, preserve rollback.
+- P0: migration preflight (backup approved settings only, disable/stop prior service, verify no running controller, restore on failure); explicitly consented NitroSense removal (machine-wide only), preserve rollback.
 - P1: event subscription or long-poll notification independent of command path; service no longer serializes every GUI poll, adaptive cadence.
 - P1: Gaming Mode GUI and safe validated setting RPC, automatic vs manual activation, status, no nonessential game-process/module interrogation.
 - P1: complete original visual rebrand, executable/service identifiers, registry and data roots, release naming and updater integration. No upstream auto-update.

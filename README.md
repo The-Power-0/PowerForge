@@ -2,7 +2,7 @@
 
 Windows laptop fan and hardware management by The Power, derived from [AeroForge](https://github.com/Faxcon/aeroforge-nitrosense-alternative-testing) by Noah and contributors. See [original documentation and credits](docs/UPSTREAM-README.md). Vendor notices and the upstream history are retained.
 
-**Development only — no supported installer yet.** NSIS builds deliberately refuse installation. Do not use upstream setup scripts or run two hardware controllers together. The Windows workflow compiles a candidate without publishing it. [Release blockers](https://github.com/The-Power-0/PowerForge/issues) include redistribution rights, hardware validation, IPC and safe migration.
+**Draft alpha — not publicly distributed.** Setup is designed to detect machine-wide NitroSense packages and ask for consent to uninstall them. It stops on errors, cancellation, remaining known controllers, or a required reboot. Existing AeroForge must be uninstalled separately. Never run two hardware controllers together. Windows CI compiles a candidate without distributing it; the upstream project's applicable redistribution permission and hardware validation remain outstanding. The source repository has no declared project-wide license.
 
 ## What changed
 - Live service snapshots travel through a local named pipe, not periodic telemetry JSON files. Configuration remains persistent.
