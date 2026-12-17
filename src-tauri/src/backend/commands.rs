@@ -43,8 +43,7 @@ pub fn get_service_status(_state: State<'_, BackendState>) -> ServiceStatus {
 #[tauri::command]
 pub fn get_capability_snapshot(state: State<'_, BackendState>) -> CapabilitySnapshot {
     let desktop = state.capabilities();
-    service_pipe::fetch_cached_capabilities()
-        .or_else(|_| service_pipe::fetch_capabilities())
+    service_pipe::fetch_capabilities()
         .map(|service| merge_capabilities(desktop.clone(), service))
         .unwrap_or(desktop)
 }
@@ -56,8 +55,7 @@ pub fn get_control_snapshot(state: State<'_, BackendState>) -> ControlSnapshot {
 
 #[tauri::command]
 pub fn get_telemetry_snapshot(state: State<'_, BackendState>) -> TelemetrySnapshot {
-    let mut telemetry = service_pipe::fetch_cached_telemetry()
-        .or_else(|_| service_pipe::fetch_telemetry())
+    let mut telemetry = service_pipe::fetch_telemetry()
         .unwrap_or_else(|_| state.telemetry());
 
     refresh_cpu_clock_if_missing(&mut telemetry);
@@ -66,26 +64,22 @@ pub fn get_telemetry_snapshot(state: State<'_, BackendState>) -> TelemetrySnapsh
 }
 
 #[tauri::command]
-pub fn get_backend_poll_snapshot(state: State<'_, BackendState>) -> BackendPollSnapshot {
+pub async fn get_backend_poll_snapshot(state: State<'_, BackendState>) -> Result<BackendPollSnapshot, String> {
+    let fallback = state.telemetry();
+    tauri::async_runtime::spawn_blocking(move || read_backend_poll_snapshot(fallback))
+        .await.map_err(|error| error.to_string())
+}
+
+fn read_backend_poll_snapshot(fallback: TelemetrySnapshot) -> BackendPollSnapshot {
     let total_started = Instant::now();
 
-    let service_started = Instant::now();
-    let service = service_pipe::fetch_fast_service_status();
-    let service_ms = elapsed_ms(service_started);
-
-    let telemetry_started = Instant::now();
-    let mut telemetry =
-        service_pipe::fetch_cached_telemetry().unwrap_or_else(|_| state.telemetry());
-    refresh_cpu_clock_if_missing(&mut telemetry);
-    let telemetry_ms = elapsed_ms(telemetry_started);
-
-    let live_controls_started = Instant::now();
-    let live_controls = if service.connected {
-        service_pipe::fetch_cached_live_controls().ok()
-    } else {
-        None
+    let (service, telemetry, live_controls) = match service_pipe::fetch_poll_snapshot() {
+        Ok(poll) => (poll.service, poll.telemetry.unwrap_or_else(|| fallback.clone()), poll.live_controls),
+        Err(error) => (service_pipe::fetch_cached_service_status(&error.to_string()), fallback, None),
     };
-    let live_controls_ms = elapsed_ms(live_controls_started);
+    let service_ms = elapsed_ms(total_started);
+    let telemetry_ms = 0.0;
+    let live_controls_ms = 0.0;
 
     BackendPollSnapshot {
         service,
@@ -121,7 +115,7 @@ pub fn get_live_control_snapshot(
 
 #[tauri::command]
 pub fn get_backend_bootstrap(state: State<'_, BackendState>) -> BackendBootstrap {
-    let poll = get_backend_poll_snapshot(state.clone());
+    let poll = read_backend_poll_snapshot(state.telemetry());
 
     BackendBootstrap {
         shell: shell_status(),
@@ -212,11 +206,11 @@ fn show_desktop_update_notification(version_label: &str) -> Result<(), String> {
 
     let version = normalize_notification_text(version_label, 80);
     let body = if version.is_empty() {
-        "A new AeroForge build is ready to download.".to_string()
+        "A new PowerForge build is ready to download.".to_string()
     } else {
         format!("{version} is ready to download.")
     };
-    let script = build_windows_notification_script("AeroForge update available", &body);
+    let script = build_windows_notification_script("PowerForge update available", &body);
 
     std::process::Command::new("powershell.exe")
         .args([
@@ -257,7 +251,7 @@ try {{
   [void]$textNodes.Item(0).AppendChild($xml.CreateTextNode($title))
   [void]$textNodes.Item(1).AppendChild($xml.CreateTextNode($body))
   $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('AeroForge Control').Show($toast)
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('PowerForge Control').Show($toast)
   exit 0
 }} catch {{
   try {{

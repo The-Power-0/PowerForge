@@ -16,7 +16,6 @@ use super::{
         AppliedFanControlSnapshot, ApplyCustomFanCurvesRequest, ApplyFanProfileRequest,
         FanCurvePoint, FanCurveSet, FanProfileId,
     },
-    nvidia_power::{format_power_limit_delta, read_power_readback},
 };
 
 pub fn apply_fan_profile(
@@ -38,7 +37,7 @@ pub fn apply_fan_profile(
             None,
             Some(100),
             Some(100),
-            "Max fan profile requested through ROOT\\WMI AcerGamingFunction. AeroForge pairs the max behavior write with explicit 100% CPU and GPU fan targets because some Acer firmware only reaches full RPM when both paths are driven together.",
+            "Max fan profile requested through ROOT\\WMI AcerGamingFunction. PowerForge pairs the max behavior write with explicit 100% CPU and GPU fan targets because some Acer firmware only reaches full RPM when both paths are driven together.",
         ),
         FanProfileId::Custom => Err(
             "Custom fan mode requires explicit saved curves instead of a fallback fixed speed."
@@ -57,11 +56,15 @@ pub fn apply_custom_fan_curves(
     let gpu_temp = temperatures.gpu_temp_c.unwrap_or(65);
     let requested_cpu_speed = interpolate_curve_speed(&curves.cpu, cpu_temp);
     let requested_gpu_speed = interpolate_curve_speed(&curves.gpu, gpu_temp);
-    let cpu_speed = clamp_custom_curve_fan_percent(requested_cpu_speed, cpu_temp);
-    let gpu_speed = clamp_custom_curve_fan_percent(requested_gpu_speed, gpu_temp);
+    let cpu_speed = if temperatures.cpu_temp_c.filter(|t| *t > 0).is_some() {
+        clamp_custom_curve_fan_percent(requested_cpu_speed, cpu_temp)
+    } else { 100 };
+    let gpu_speed = if temperatures.gpu_temp_c.filter(|t| *t > 0).is_some() {
+        clamp_custom_curve_fan_percent(requested_gpu_speed, gpu_temp)
+    } else { 100 };
 
     let context = format!(
-        "Custom fan curves compressed to current-temperature targets: CPU {cpu_temp}C -> requested {requested_cpu_speed}% / applied {cpu_speed}%, GPU {gpu_temp}C -> requested {requested_gpu_speed}% / applied {gpu_speed}%. Zero-percent targets are allowed only at 50C or below; above that AeroForge keeps the {MIN_MANUAL_FAN_PERCENT}% firmware safety floor. AcerGamingFunction accepts direct per-fan target speeds, not a full curve table."
+        "Custom fan curves compressed to current-temperature targets: CPU {cpu_temp}C -> requested {requested_cpu_speed}% / applied {cpu_speed}%, GPU {gpu_temp}C -> requested {requested_gpu_speed}% / applied {gpu_speed}%. Zero-percent targets are allowed only at 50C or below; above that PowerForge keeps the {MIN_MANUAL_FAN_PERCENT}% firmware safety floor. AcerGamingFunction accepts direct per-fan target speeds, not a full curve table."
     );
 
     apply_custom_wmi_fan_control(
@@ -98,7 +101,6 @@ fn apply_firmware_wmi_fan_control(
         &format!("Applying fan profile {}. {}", profile_id.as_str(), context),
     )?;
 
-    let power_before = read_power_readback(paths);
     let behavior_input = behavior_input_for_profile(&profile_id);
     let behavior_result = apply_fan_behavior(behavior_input)?;
 
@@ -110,10 +112,11 @@ fn apply_firmware_wmi_fan_control(
         speed_results.push(apply_fan_speed(FAN_SELECTOR_GPU, gpu_speed)?);
     }
 
-    thread::sleep(Duration::from_millis(500));
-    let power_after = read_power_readback(paths);
-    let power_detail = format_power_limit_delta(&power_before, &power_after);
-
+    if !wmi_output_accepted(&behavior_result) || speed_results.iter().any(|r| !wmi_output_accepted(r)) {
+        return Err(io::Error::other("Firmware rejected a fan behavior or speed request").into());
+    }
+    // RPM is a sampled observation, not proof that a requested RPM has been reached.
+    let verification = build_fan_verification();
     let readback = Some(json!({
         "backend": "acer-gaming-wmi",
         "namespace": "ROOT\\WMI",
@@ -135,25 +138,13 @@ fn apply_firmware_wmi_fan_control(
                 "accepted": wmi_output_accepted(result),
             })
         }).collect::<Vec<_>>(),
-        "verification": build_fan_verification(),
-        "nvidiaPower": {
-            "before": power_before.clone(),
-            "after": power_after.clone(),
-        },
+        "verification": &verification,
     }));
 
-    let verification = build_fan_verification_detail();
-    let detail = format!(
-        "{} {}",
-        build_apply_detail(
-            profile_id.as_str(),
-            context,
-            behavior_input,
-            cpu_speed_percent,
-            gpu_speed_percent,
-            &verification,
-        ),
-        power_detail
+    let verification_detail = build_fan_verification_detail(&verification);
+    let detail = build_apply_detail(
+        profile_id.as_str(), context, behavior_input,
+        cpu_speed_percent, gpu_speed_percent, &verification_detail,
     );
     write_log_line(&paths.component_log("control-fan"), "INFO", &detail)?;
 
@@ -244,6 +235,7 @@ fn apply_custom_wmi_fan_control(
         speed_results.extend(reinforcement);
     }
 
+    let verification = build_fan_verification();
     let readback = Some(json!({
         "backend": "acer-gaming-wmi",
         "namespace": "ROOT\\WMI",
@@ -253,10 +245,10 @@ fn apply_custom_wmi_fan_control(
         "strategyReason": strategy.reason,
         "behavior": behavior_results.iter().map(wmi_result_json).collect::<Vec<_>>(),
         "speeds": speed_results.iter().map(wmi_result_json).collect::<Vec<_>>(),
-        "verification": build_fan_verification(),
+        "verification": &verification,
     }));
 
-    let verification = build_fan_verification_detail();
+    let verification = build_fan_verification_detail(&verification);
     let detail = build_custom_apply_detail(
         context,
         &strategy,
@@ -408,7 +400,7 @@ struct CustomFanStrategy {
 }
 
 fn select_custom_fan_strategy(paths: &ServicePaths) -> CustomFanStrategy {
-    if let Ok(value) = env::var("AEROFORGE_CUSTOM_FAN_STRATEGY") {
+    if let Ok(value) = env::var("POWERFORGE_CUSTOM_FAN_STRATEGY") {
         let normalized = value.trim().to_ascii_lowercase();
         if matches!(
             normalized.as_str(),
@@ -416,14 +408,14 @@ fn select_custom_fan_strategy(paths: &ServicePaths) -> CustomFanStrategy {
         ) {
             return CustomFanStrategy {
                 id: "custom-behavior-then-direct-speed",
-                reason: "AEROFORGE_CUSTOM_FAN_STRATEGY requested the Acer Custom fan behavior latch before direct speed writes.".into(),
+                reason: "POWERFORGE_CUSTOM_FAN_STRATEGY requested the Acer Custom fan behavior latch before direct speed writes.".into(),
                 behavior_input: Some(FAN_BEHAVIOR_CUSTOM_MIXED),
             };
         }
         if matches!(normalized.as_str(), "direct" | "direct-only" | "speed-only") {
             return CustomFanStrategy {
                 id: "custom-direct-speed-only",
-                reason: "AEROFORGE_CUSTOM_FAN_STRATEGY requested direct speed writes without a firmware behavior latch.".into(),
+                reason: "POWERFORGE_CUSTOM_FAN_STRATEGY requested direct speed writes without a firmware behavior latch.".into(),
                 behavior_input: None,
             };
         }
@@ -498,11 +490,7 @@ struct HardwareIdentity {
 }
 
 fn read_hardware_identity(paths: &ServicePaths) -> HardwareIdentity {
-    let raw = match std::fs::read_to_string(paths.worker_snapshot("telemetry")) {
-        Ok(raw) => raw,
-        Err(_) => return HardwareIdentity::default(),
-    };
-    let value = match serde_json::from_str::<Value>(&raw) {
+    let value = match paths.live("telemetry") {
         Ok(value) => value,
         Err(_) => return HardwareIdentity::default(),
     };
@@ -514,8 +502,7 @@ fn read_hardware_identity(paths: &ServicePaths) -> HardwareIdentity {
     }
 }
 
-fn build_fan_verification_detail() -> String {
-    let verification = build_fan_verification();
+fn build_fan_verification_detail(verification: &FanVerification) -> String {
     if verification.telemetry_available {
         format!(
             "Immediate fan telemetry readback {}.",
@@ -610,13 +597,15 @@ struct CurrentTemperatures {
 }
 
 fn read_current_temperatures(paths: &ServicePaths) -> CurrentTemperatures {
-    let raw = match std::fs::read_to_string(paths.worker_snapshot("telemetry")) {
-        Ok(raw) => raw,
-        Err(_) => return CurrentTemperatures::default(),
-    };
-    let value = match serde_json::from_str::<Value>(&raw) {
+    let value = match paths.live_fresh("telemetry", std::time::Duration::from_secs(3)) {
         Ok(value) => value,
-        Err(_) => return CurrentTemperatures::default(),
+        Err(_) => {
+            let sampled = super::acer_wmi::read_firmware_sensor_snapshot().ok();
+            return CurrentTemperatures {
+                cpu_temp_c: sampled.as_ref().and_then(|s| s.cpu_temp_c).and_then(|t| u8::try_from(t).ok()).filter(|t| *t > 0),
+                gpu_temp_c: sampled.as_ref().and_then(|s| s.gpu_temp_c).and_then(|t| u8::try_from(t).ok()).filter(|t| *t > 0),
+            };
+        },
     };
 
     CurrentTemperatures {

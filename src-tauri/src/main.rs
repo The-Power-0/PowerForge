@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    aeroforge_control_lib::run();
+    powerforge_control_lib::run();
 }

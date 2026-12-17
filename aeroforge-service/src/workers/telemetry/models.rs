@@ -46,7 +46,7 @@ pub struct PowerSnapshot {
     pub ac_plugged_in: bool,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct GpuSnapshot {
     pub usage_percent: Option<u8>,
     pub memory_usage_percent: Option<u8>,

@@ -1,5 +1,3 @@
-use std::{fs, path::Path};
-
 use serde_json::{json, Value};
 
 use super::models::{PipeRequest, PipeResponse, SupervisorSnapshot};
@@ -11,25 +9,43 @@ pub fn process_request(
     pipe_path: &str,
 ) -> PipeResponse {
     match request {
+        PipeRequest::GetPollSnapshot => match build_service_status(paths, pipe_path) {
+            Ok(service) => PipeResponse::Ok { payload: json!({
+                "service": service,
+                "telemetry": paths.live_fresh("telemetry", std::time::Duration::from_secs(5)).ok(),
+                "liveControls": paths.live("control").ok()
+            }) },
+            Err(error) => PipeResponse::Error { message: error.to_string() },
+        },
+        PipeRequest::GetDiagnostics => PipeResponse::Ok { payload: json!({
+            "service": build_service_status(paths, pipe_path).ok(),
+            "telemetry": paths.live("telemetry").ok(),
+            "control": paths.live("control").ok(),
+            "capabilities": paths.live("capabilities").ok(),
+            "lowlevel": paths.live("lowlevel").ok(),
+            "persistence": paths.live("persistence").ok(),
+            "gaming": paths.live("gaming").ok(),
+            "runtime": paths.diagnostics()
+        }) },
         PipeRequest::GetServiceStatus => match build_service_status(paths, pipe_path) {
             Ok(payload) => PipeResponse::Ok { payload },
             Err(error) => PipeResponse::Error {
                 message: error.to_string(),
             },
         },
-        PipeRequest::GetCapabilities => match read_snapshot(paths.worker_snapshot("capabilities")) {
+        PipeRequest::GetCapabilities => match paths.live("capabilities") {
             Ok(payload) => PipeResponse::Ok { payload },
             Err(error) => PipeResponse::Error {
                 message: error.to_string(),
             },
         },
-        PipeRequest::GetControlSnapshot => match read_snapshot(paths.worker_snapshot("control")) {
+        PipeRequest::GetControlSnapshot => match paths.live("control") {
             Ok(payload) => PipeResponse::Ok { payload },
             Err(error) => PipeResponse::Error {
                 message: error.to_string(),
             },
         },
-        PipeRequest::GetTelemetrySnapshot => match read_snapshot(paths.worker_snapshot("telemetry")) {
+        PipeRequest::GetTelemetrySnapshot => match paths.live_fresh("telemetry", std::time::Duration::from_secs(5)) {
             Ok(payload) => PipeResponse::Ok { payload },
             Err(error) => PipeResponse::Error {
                 message: error.to_string(),
@@ -134,14 +150,13 @@ fn build_service_status(
     paths: &ServicePaths,
     pipe_path: &str,
 ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-    let supervisor_raw = fs::read_to_string(paths.supervisor_snapshot())?;
-    let supervisor = serde_json::from_str::<SupervisorSnapshot>(&supervisor_raw)?;
+    let supervisor = serde_json::from_value::<SupervisorSnapshot>(paths.live("supervisor")?)?;
     let worker_problem = critical_worker_problem(&supervisor.workers);
     let connected = worker_problem.is_none();
     let detail = if let Some(problem) = worker_problem {
-        format!("Connected to the AeroForge service named-pipe host, but service controls are degraded: {problem}.")
+        format!("Connected to the PowerForge service named-pipe host, but service controls are degraded: {problem}.")
     } else {
-        "Connected to the AeroForge service named-pipe host.".into()
+        "Connected to the PowerForge service named-pipe host.".into()
     };
 
     Ok(json!({
@@ -150,7 +165,7 @@ fn build_service_status(
         "serviceName": supervisor.service,
         "version": env!("CARGO_PKG_VERSION"),
         "stateDir": paths.state_dir.display().to_string(),
-        "supervisorFile": paths.supervisor_snapshot().display().to_string(),
+        "supervisorFile": null,
         "workerCount": supervisor.worker_count,
         "updatedAtUnix": supervisor.updated_at_unix,
         "workers": supervisor.workers,
@@ -181,13 +196,4 @@ fn critical_worker_problem(workers: &[super::models::WorkerStatusSnapshot]) -> O
     }
 
     None
-}
-
-fn read_snapshot(
-    path: impl AsRef<Path>,
-) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-    let raw = fs::read_to_string(path)?;
-    Ok(serde_json::from_str::<Value>(
-        raw.trim_start_matches('\u{feff}'),
-    )?)
 }

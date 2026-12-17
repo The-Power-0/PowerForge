@@ -26,12 +26,13 @@ use crate::{
 define_windows_service!(ffi_service_main, service_main);
 
 pub fn run_console_host() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ensure_controller_exclusive()?;
     let paths = ServicePaths::discover()?;
     let shutdown_log = paths.clone();
     write_log_line(
         &paths.service_log(),
         "INFO",
-        "Starting AeroForge service host in console mode.",
+        "Starting PowerForge service host in console mode.",
     )?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -75,16 +76,17 @@ pub fn run_windows_service_host(
 
 fn service_main(_arguments: Vec<OsString>) {
     if let Err(error) = run_service() {
-        let _ = eprintln!("AeroForge service failed: {error}");
+        let _ = eprintln!("PowerForge service failed: {error}");
     }
 }
 
 fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ensure_controller_exclusive()?;
     let paths = ServicePaths::discover()?;
     write_log_line(
         &paths.service_log(),
         "INFO",
-        "Starting AeroForge Windows service host.",
+        "Starting PowerForge Windows service host.",
     )?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -144,4 +146,24 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-const SERVICE_NAME: &str = "AeroForgeService";
+const SERVICE_NAME: &str = "PowerForgeService";
+
+// Refuse ambiguous ownership, including SCM access failures or pending transitions.
+fn ensure_controller_exclusive() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use windows_service::{
+        service::{ServiceAccess, ServiceStartType},
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    match manager.open_service("AeroForgeService", ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS) {
+        Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => Ok(()),
+        Err(e) => Err(e.into()),
+        Ok(service) => {
+            if service.query_config()?.start_type != ServiceStartType::Disabled
+                || service.query_status()?.current_state != ServiceState::Stopped {
+                return Err("AeroForgeService must be stopped and disabled before PowerForge can start".into());
+            }
+            Ok(())
+        }
+    }
+}

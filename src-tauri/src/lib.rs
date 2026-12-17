@@ -63,10 +63,10 @@ pub fn run() {
             nitro_key::start(app.handle().clone());
 
             if let Err(error) = service_pipe::ensure_service_running() {
-                eprintln!("AeroForge service startup check failed: {error}");
+                eprintln!("PowerForge service startup check failed: {error}");
             }
             if let Err(error) = blue_light::sync_saved_state(saved_blue_light_state) {
-                eprintln!("AeroForge blue-light sync failed during startup: {error}");
+                eprintln!("PowerForge blue-light sync failed during startup: {error}");
             }
             let smart_charge_sync = match service_pipe::apply_smart_charging(saved_smart_charge_state)
             {
@@ -82,16 +82,16 @@ pub fn run() {
                 }),
             };
             if let Err(error) = smart_charge_sync {
-                eprintln!("AeroForge smart-charge sync failed during startup: {error}");
+                eprintln!("PowerForge smart-charge sync failed during startup: {error}");
             }
             if let Err(error) = service_pipe::apply_telemetry_settings(saved_nvidia_telemetry_state)
             {
-                eprintln!("AeroForge NVIDIA telemetry sync failed during startup: {error}");
+                eprintln!("PowerForge NVIDIA telemetry sync failed during startup: {error}");
             }
 
             if cfg!(debug_assertions) {
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.set_title("AeroForge Control [DEV]");
+                    let _ = window.set_title("PowerForge Control [DEV]");
                 }
 
                 app.handle().plugin(

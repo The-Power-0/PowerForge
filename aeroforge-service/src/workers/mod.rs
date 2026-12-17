@@ -1,5 +1,6 @@
 mod capability;
 mod control;
+mod gaming;
 mod ipc;
 mod lowlevel;
 mod persistence;
@@ -72,13 +73,33 @@ impl ServiceHost {
         )?);
 
         handles.push(spawn_worker(
+            gaming::registration(),
+            self.paths.clone(),
+            self.stop_flag.clone(),
+            event_tx.clone(),
+        )?);
+
+        handles.push(spawn_worker(
             ipc::registration(),
             self.paths.clone(),
             self.stop_flag.clone(),
             event_tx.clone(),
         )?);
 
+
+        handles.push(spawn_worker(
+            telemetry::gpu_registration(),
+            self.paths.clone(),
+            self.stop_flag.clone(),
+            event_tx.clone(),
+        )?);
         drop(event_tx);
+        let power_paths = self.paths.clone();
+        let power_stop = self.stop_flag.clone();
+        if let Ok(handle) = thread::Builder::new().name("startup-power".into())
+            .spawn(move || control::restore_optional_power(power_paths, power_stop)) {
+            handles.push(handle);
+        }
 
         handles.push(spawn_supervisor(
             self.paths.clone(),
@@ -286,6 +307,7 @@ fn spawn_supervisor(
                         if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
                             let _ = persist_supervisor_snapshot(&paths, &workers);
                         }
+                        continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => {
                         let _ = persist_supervisor_snapshot(&paths, &workers);
@@ -303,16 +325,13 @@ fn persist_supervisor_snapshot(
     workers: &BTreeMap<String, WorkerStatusSnapshot>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let snapshot = SupervisorSnapshot {
-        service: "AeroForgeService",
+        service: "PowerForgeService",
         worker_count: workers.len(),
         updated_at_unix: unix_timestamp(),
         workers: workers.values().cloned().collect(),
     };
 
-    std::fs::write(
-        paths.supervisor_snapshot(),
-        serde_json::to_string_pretty(&snapshot)?,
-    )?;
+    paths.publish("supervisor", &snapshot)?;
 
     Ok(())
 }
@@ -330,7 +349,10 @@ pub fn run_periodic_worker(
     tick: fn(&ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
-        tick(&paths)?;
+        let started = std::time::Instant::now();
+        let result = tick(&paths);
+        paths.record_timing(name, started.elapsed());
+        result?;
         let _ = event_tx.send(WorkerEvent {
             worker: name,
             state: WorkerState::Running,
@@ -338,7 +360,12 @@ pub fn run_periodic_worker(
             interval_seconds: interval.as_secs(),
             timestamp_unix: unix_timestamp(),
         });
-        sleep_until_next_tick(interval, &stop_flag);
+        let next_interval = if name == "gpu-worker" && gaming::reduced_polling(&paths) {
+            Duration::from_secs(3)
+        } else if name == "telemetry-worker" && gaming::reduced_polling(&paths) {
+            Duration::from_secs(1)
+        } else { interval };
+        sleep_until_next_tick(next_interval, &stop_flag);
     }
 
     Ok(())

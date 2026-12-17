@@ -6,7 +6,7 @@ use std::ffi::OsString;
 
 use host::{run_console_host, run_windows_service_host};
 
-const SERVICE_NAME: &str = "AeroForgeService";
+const SERVICE_NAME: &str = "PowerForgeService";
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

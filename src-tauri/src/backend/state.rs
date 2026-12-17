@@ -186,12 +186,12 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "get_service_status".into(),
                 stage: "implemented".into(),
-                purpose: "Return whether the AeroForge Windows service is reachable over the named pipe.".into(),
+                purpose: "Return whether the PowerForge Windows service is reachable over the named pipe.".into(),
             },
             CommandDescriptor {
                 command: "get_capability_snapshot".into(),
                 stage: "implemented".into(),
-                purpose: "Describe supported hardware control paths, preferring the AeroForge service when reachable.".into(),
+                purpose: "Describe supported hardware control paths, preferring the PowerForge service when reachable.".into(),
             },
             CommandDescriptor {
                 command: "get_control_snapshot".into(),
@@ -201,7 +201,7 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "get_telemetry_snapshot".into(),
                 stage: "implemented".into(),
-                purpose: "Return the current telemetry snapshot, preferring the AeroForge service when reachable.".into(),
+                purpose: "Return the current telemetry snapshot, preferring the PowerForge service when reachable.".into(),
             },
             CommandDescriptor {
                 command: "get_backend_poll_snapshot".into(),
@@ -216,7 +216,7 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "get_persistence_status".into(),
                 stage: "implemented".into(),
-                purpose: "Return where AeroForge stores its app-owned control state.".into(),
+                purpose: "Return where PowerForge stores its app-owned control state.".into(),
             },
             CommandDescriptor {
                 command: "get_update_status".into(),
@@ -226,7 +226,7 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "append_performance_log".into(),
                 stage: "implemented".into(),
-                purpose: "Append batched desktop UI performance events to AeroForge's local JSONL diagnostics log.".into(),
+                purpose: "Append batched desktop UI performance events to PowerForge's local JSONL diagnostics log.".into(),
             },
             CommandDescriptor {
                 command: "check_for_updates".into(),
@@ -236,7 +236,7 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "stage_update_download".into(),
                 stage: "implemented".into(),
-                purpose: "Download the latest setup EXE or portable ZIP into AeroForge's local staging directory.".into(),
+                purpose: "Download the latest setup EXE or portable ZIP into PowerForge's local staging directory.".into(),
             },
             CommandDescriptor {
                 command: "install_staged_update".into(),
@@ -246,17 +246,17 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "show_update_notification".into(),
                 stage: "implemented".into(),
-                purpose: "Show a Windows notification when a newer AeroForge release is available.".into(),
+                purpose: "Show a Windows notification when a newer PowerForge release is available.".into(),
             },
             CommandDescriptor {
                 command: "save_control_snapshot".into(),
                 stage: "implemented".into(),
-                purpose: "Persist AeroForge-owned control state to disk.".into(),
+                purpose: "Persist PowerForge-owned control state to disk.".into(),
             },
             CommandDescriptor {
                 command: "reset_control_snapshot".into(),
                 stage: "implemented".into(),
-                purpose: "Restore AeroForge-owned control state to backend defaults.".into(),
+                purpose: "Restore PowerForge-owned control state to backend defaults.".into(),
             },
             CommandDescriptor {
                 command: "detect_capabilities".into(),
@@ -266,17 +266,17 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "apply_power_profile".into(),
                 stage: "implemented".into(),
-                purpose: "Apply a power profile through the AeroForge service and persist the staged processor policy.".into(),
+                purpose: "Apply a power profile through the PowerForge service and persist the staged processor policy.".into(),
             },
             CommandDescriptor {
                 command: "apply_fan_profile".into(),
                 stage: "implemented".into(),
-                purpose: "Apply Auto, Max, or Custom cooling behavior through the AeroForge service.".into(),
+                purpose: "Apply Auto, Max, or Custom cooling behavior through the PowerForge service.".into(),
             },
             CommandDescriptor {
                 command: "apply_custom_fan_curves".into(),
                 stage: "implemented".into(),
-                purpose: "Validate CPU and GPU fan curves and write current-temperature targets through the AeroForge service.".into(),
+                purpose: "Validate CPU and GPU fan curves and write current-temperature targets through the PowerForge service.".into(),
             },
             CommandDescriptor {
                 command: "apply_smart_charging".into(),
@@ -291,7 +291,7 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "set_nvidia_telemetry_enabled".into(),
                 stage: "implemented".into(),
-                purpose: "Enable or disable NVIDIA clock, power, and limit polling in the AeroForge service.".into(),
+                purpose: "Enable or disable NVIDIA clock, power, and limit polling in the PowerForge service.".into(),
             },
             CommandDescriptor {
                 command: "set_charge_behavior".into(),
@@ -306,12 +306,12 @@ fn build_contract() -> BackendContract {
             CommandDescriptor {
                 command: "apply_gpu_tuning".into(),
                 stage: "implemented".into(),
-                purpose: "Apply GPU clock tuning through the AeroForge service and persist the staged tuning state.".into(),
+                purpose: "Apply GPU clock tuning through the PowerForge service and persist the staged tuning state.".into(),
             },
             CommandDescriptor {
                 command: "apply_boot_logo".into(),
                 stage: "implemented".into(),
-                purpose: "Apply a custom boot logo through the AeroForge service using a direct EFI System Partition write with backup and verification.".into(),
+                purpose: "Apply a custom boot logo through the PowerForge service using a direct EFI System Partition write with backup and verification.".into(),
             },
         ],
     }
@@ -360,17 +360,17 @@ fn build_capabilities() -> CapabilitySnapshot {
             requires_elevation: true,
         },
         notes: vec![
-            "When the AeroForge service named pipe is unavailable, the backend prefers cached service state files before falling back to typed zero/default telemetry.".into(),
-            "AeroForge-owned control state is now persisted to disk; named-pipe service IPC is now in place for read-only snapshots.".into(),
+            "When the PowerForge service named pipe is unavailable, the backend prefers cached service state files before falling back to typed zero/default telemetry.".into(),
+            "PowerForge-owned control state is now persisted to disk; named-pipe service IPC is now in place for read-only snapshots.".into(),
             "GitHub updater state is stored separately from control-state.json, and release checks now use the public GitHub release feed.".into(),
             "Blue light filter apply now uses a clean-room gamma ramp implementation matched to Acer Quick Access GainID 0-4 behavior and also updates the Quick Access settings file.".into(),
-            "Smart charging now prefers the AeroForge service named-pipe path so BatteryControl health-mode writes run with service elevation, with desktop BatteryControl and Acer Care Center fallback only when the service is unavailable.".into(),
-            "Power-off USB charging is still staged out of the UI because AeroForge does not yet have a verified direct Windows control surface for that feature.".into(),
+            "Smart charging now prefers the PowerForge service named-pipe path so BatteryControl health-mode writes run with service elevation, with desktop BatteryControl and Acer Care Center fallback only when the service is unavailable.".into(),
+            "Power-off USB charging is still staged out of the UI because PowerForge does not yet have a verified direct Windows control surface for that feature.".into(),
             "Auto 60 Hz on battery uses the Windows display-mode API from the user-session backend and stores the previous refresh rate for AC/disable restore.".into(),
             "Power-profile apply now prefers direct AcerGamingFunction platform-profile misc-setting writes, falls back to legacy profile writes when needed, then applies the staged Windows processor policy.".into(),
-            "GPU tuning apply now flows through the AeroForge service and currently writes editable NVAPI P0 clock offsets while staging unsupported voltage and limit fields.".into(),
-            "Fan profile and curve apply now flow through the AeroForge service using direct ROOT\\WMI AcerGamingFunction ACPI calls, with direct Acer sensor RPM readback preferred for telemetry.".into(),
-            "Boot-logo apply is serviced by AeroForge directly through the EFI System Partition; the write path requires elevation and refuses ambiguous ESP targets.".into(),
+            "GPU tuning apply now flows through the PowerForge service and currently writes editable NVAPI P0 clock offsets while staging unsupported voltage and limit fields.".into(),
+            "Fan profile and curve apply now flow through the PowerForge service using direct ROOT\\WMI AcerGamingFunction ACPI calls, with direct Acer sensor RPM readback preferred for telemetry.".into(),
+            "Boot-logo apply is serviced by PowerForge directly through the EFI System Partition; the write path requires elevation and refuses ambiguous ESP targets.".into(),
         ],
     }
 }

@@ -101,10 +101,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         heartbeat,
     };
 
-    std::fs::write(
-        paths.worker_snapshot("telemetry"),
-        serde_json::to_string_pretty(&snapshot)?,
-    )?;
+    paths.publish("telemetry", &snapshot)?;
 
     Ok(())
 }
@@ -114,21 +111,36 @@ fn read_gpu_snapshot(paths: &ServicePaths) -> models::GpuSnapshot {
         return models::GpuSnapshot::default();
     }
 
-    gpu::read_gpu_snapshot(paths)
+    paths.live_fresh("gpuCache", std::time::Duration::from_secs(4))
+        .ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+
+pub fn gpu_registration() -> WorkerRegistration {
+    WorkerRegistration::new("gpu-worker", |paths, stop, events| {
+        run_periodic_worker("gpu-worker", std::time::Duration::from_secs(1),
+            paths, stop, events, gpu_tick)
+    })
+}
+
+fn gpu_tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let enabled = nvidia_telemetry_enabled(paths);
+    // Never let an optional driver call stall firmware temperatures or fan refresh.
+    let snapshot = if enabled { gpu::read_gpu_snapshot(paths) } else { models::GpuSnapshot::default() };
+    let status = if !enabled { "disabled" } else if snapshot.temp_c.is_some() || snapshot.usage_percent.is_some() {
+        "sampled"
+    } else { "idle-or-unavailable" };
+    paths.publish("gpuCache", &snapshot)?;
+    paths.publish("nvidiaStatus", &status)
 }
 
 fn nvidia_telemetry_enabled(paths: &ServicePaths) -> bool {
-    let enabled = std::fs::read_to_string(paths.worker_snapshot("control"))
-        .ok()
-        .and_then(|raw| {
-            serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')).ok()
-        })
+    let enabled = paths.live("control").ok()
         .and_then(|snapshot| {
             snapshot
                 .get("nvidiaTelemetryEnabled")
                 .and_then(|value| value.as_bool())
         })
-        .unwrap_or(true);
+        .unwrap_or(false);
 
     log_nvidia_telemetry_state(paths, enabled);
     enabled
@@ -156,6 +168,7 @@ fn log_nvidia_telemetry_state(paths: &ServicePaths, enabled: bool) {
 fn read_low_level_snapshot(
     paths: &ServicePaths,
 ) -> Result<LowLevelSnapshot, Box<dyn std::error::Error + Send + Sync>> {
-    let raw = std::fs::read_to_string(paths.worker_snapshot("lowlevel"))?;
-    Ok(serde_json::from_str::<LowLevelSnapshot>(&raw)?)
+    Ok(serde_json::from_value::<LowLevelSnapshot>(
+        paths.live_fresh("lowlevel", std::time::Duration::from_secs(5))?
+    )?)
 }

@@ -115,7 +115,7 @@ pub fn apply_power_profile(
         )
     } else {
         format!(
-            "Windows processor min/max policy changes were skipped by AeroForge settings. Current readback AC {} / {} and DC {} / {}.",
+            "Windows processor min/max policy changes were skipped by PowerForge settings. Current readback AC {} / {} and DC {} / {}.",
             readback.ac.min_percent,
             readback.ac.max_percent,
             readback.dc.min_percent,
@@ -354,7 +354,7 @@ fn apply_acer_platform_profile_or_fallback(
                 );
             }
             return format!(
-                "Applied AcerGamingFunction {mode_label} platform profile with SetGamingMiscSetting(0x0B, 0x{value:02X}) gmOutput {:?}. Platform profile readback skipped for responsive profile switching; set AEROFORGE_PROFILE_READBACK=1 for diagnostics.",
+                "Applied AcerGamingFunction {mode_label} platform profile with SetGamingMiscSetting(0x0B, 0x{value:02X}) gmOutput {:?}. Platform profile readback skipped for responsive profile switching; set POWERFORGE_PROFILE_READBACK=1 for diagnostics.",
                 result.output
             );
         }
@@ -482,7 +482,7 @@ fn legacy_gaming_profile_output_accepted(output: Option<u64>) -> bool {
 }
 
 fn profile_readback_enabled() -> bool {
-    env::var("AEROFORGE_PROFILE_READBACK")
+    env::var("POWERFORGE_PROFILE_READBACK")
         .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
         .unwrap_or(false)
 }
@@ -500,7 +500,7 @@ fn describe_supported_profiles(
                 "not advertised"
             };
             format!(
-                "SupportedProfiles raw bitmask 0x{mask:02X} advertises [{}]; target 0x{target_profile_value:02X} is {target_state}. AeroForge still records write/readback behavior because some Windows providers under-report this bitmask.",
+                "SupportedProfiles raw bitmask 0x{mask:02X} advertises [{}]; target 0x{target_profile_value:02X} is {target_state}. PowerForge still records write/readback behavior because some Windows providers under-report this bitmask.",
                 names.join(", ")
             )
         }

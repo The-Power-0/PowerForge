@@ -6,6 +6,6 @@ pub fn discover_tauri_state_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default\AppData\Roaming"));
 
     program_data
-        .join("com.noah.aeroforgecontrol")
+        .join("com.thepower.powerforge")
         .join("control-state.json")
 }

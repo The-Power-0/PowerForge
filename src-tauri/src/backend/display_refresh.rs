@@ -113,7 +113,7 @@ fn sync_on_battery(
         Some(BATTERY_REFRESH_HZ),
         Some(restore_hz),
         format!(
-            "Switched the display from {current_hz} Hz to 60 Hz for battery mode. AeroForge will restore {restore_hz} Hz when AC power returns."
+            "Switched the display from {current_hz} Hz to 60 Hz for battery mode. PowerForge will restore {restore_hz} Hz when AC power returns."
         ),
     ))
 }

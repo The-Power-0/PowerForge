@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use aeroforge_control_lib::backend::{
+use powerforge_control_lib::backend::{
     commands::show_update_notification,
     models::UpdateChannelId,
     updater::{refresh_status, UpdaterStore},
@@ -84,7 +84,7 @@ fn main() {
     let Some(app_exe) = resolve_app_exe() else {
         write_log(
             &log_path,
-            "unable to resolve aeroforge-control.exe beside helper",
+            "unable to resolve powerforge-control.exe beside helper",
         );
         return;
     };
@@ -120,7 +120,7 @@ fn main() {
 }
 
 fn acquire_single_instance_mutex() -> Option<HANDLE> {
-    let name = to_wide(r"Local\AeroForgeNitroKeyHelper");
+    let name = to_wide(r"Local\PowerForgeNitroKeyHelper");
     let mutex = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
     if mutex.is_null() {
         return None;
@@ -141,14 +141,14 @@ fn resolve_app_exe() -> Option<PathBuf> {
         .ok()
         .and_then(|path| {
             path.parent()
-                .map(|parent| parent.join("aeroforge-control.exe"))
+                .map(|parent| parent.join("powerforge-control.exe"))
         })
         .filter(|path| path.exists())
 }
 
 fn helper_log_path() -> Option<PathBuf> {
     env::var_os("APPDATA").map(PathBuf::from).map(|path| {
-        path.join("com.noah.aeroforgecontrol")
+        path.join("com.thepower.powerforge")
             .join("nitro-key-helper.log")
     })
 }
@@ -173,7 +173,7 @@ fn run_background_update_check(
     log_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(config_root) = log_path.parent().map(Path::to_path_buf) else {
-        return Err("could not resolve AeroForge config root".into());
+        return Err("could not resolve PowerForge config root".into());
     };
     fs::create_dir_all(&config_root)?;
 
@@ -213,7 +213,7 @@ fn run_background_update_check(
         .latest_version
         .clone()
         .or_else(|| status.latest_title.clone())
-        .unwrap_or_else(|| "A new AeroForge update".into());
+        .unwrap_or_else(|| "A new PowerForge update".into());
     show_update_notification(version_label)
         .map_err(|error| format!("Windows update notification failed: {error}"))?;
 
@@ -229,7 +229,7 @@ fn run_background_update_check(
 }
 
 fn background_update_notification_key(
-    status: &aeroforge_control_lib::backend::models::UpdateStatus,
+    status: &powerforge_control_lib::backend::models::UpdateStatus,
 ) -> String {
     let version = status
         .latest_version
@@ -328,8 +328,8 @@ fn default_stable_channel() -> UpdateChannelId {
 }
 
 fn run_raw_input_loop(log_path: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let class_name = to_wide("AeroForgeNitroKeyHelperRawInputWindow");
-    let window_name = to_wide("AeroForge Nitro Key Helper");
+    let class_name = to_wide("PowerForgeNitroKeyHelperRawInputWindow");
+    let window_name = to_wide("PowerForge Nitro Key Helper");
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     if instance.is_null() {
         return Err(std::io::Error::last_os_error().into());
@@ -707,7 +707,7 @@ unsafe extern "system" fn enum_windows_for_app(hwnd: HWND, lparam: LPARAM) -> i3
     }
 
     if process_path_matches(process_id, &context.app_exe)
-        && window_title(hwnd).contains("AeroForge Control")
+        && window_title(hwnd).contains("PowerForge Control")
     {
         context.hwnd = hwnd;
         return 0;

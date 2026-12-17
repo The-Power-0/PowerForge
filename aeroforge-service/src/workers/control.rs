@@ -30,12 +30,22 @@ const WORKER_NAME: &str = "control-worker";
 const SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const CUSTOM_FAN_REFRESH_INTERVAL_SECS: u64 = 1;
 static FAN_APPLY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static POWER_APPLY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub fn registration() -> WorkerRegistration {
     WorkerRegistration::new(WORKER_NAME, run)
 }
 
 pub fn apply_power_profile(
+    paths: &ServicePaths,
+    request: ApplyPowerProfileRequest,
+) -> Result<AppliedPowerProfileSnapshot, Box<dyn std::error::Error + Send + Sync>> {
+    let _guard = POWER_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "Power apply lock poisoned")?;
+    apply_power_profile_unlocked(paths, request)
+}
+
+fn apply_power_profile_unlocked(
     paths: &ServicePaths,
     request: ApplyPowerProfileRequest,
 ) -> Result<AppliedPowerProfileSnapshot, Box<dyn std::error::Error + Send + Sync>> {
@@ -160,9 +170,9 @@ pub fn apply_telemetry_settings(
     state::persist_telemetry_settings(paths, request.nvidia_telemetry_enabled)?;
 
     let detail = if request.nvidia_telemetry_enabled {
-        "NVIDIA telemetry polling enabled. AeroForge may read dGPU clocks, power, and limits when Windows reports active dGPU memory."
+        "NVIDIA telemetry polling enabled. PowerForge may read dGPU clocks, power, and limits when Windows reports active dGPU memory."
     } else {
-        "NVIDIA telemetry polling disabled. AeroForge will skip NVML and nvidia-smi reads so the dGPU can idle."
+        "NVIDIA telemetry polling disabled. PowerForge will skip NVML and nvidia-smi reads so the dGPU can idle."
     }
     .to_string();
 
@@ -210,14 +220,18 @@ fn run(
     event_tx: WorkerEventSender,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     state::persist_default_snapshot(&paths)?;
-    if let Err(error) = restore_startup_state(&paths) {
+    let startup = std::time::Instant::now();
+    let restore = restore_fans_with_retry(&paths, &stop_flag);
+    paths.record_timing("control-startup-restore", startup.elapsed());
+    if let Err(ref error) = restore {
         let _ = write_log_line(
             &paths.component_log("control-worker"),
             "ERROR",
-            &format!("Startup restore failed and will be retried by the periodic worker: {error}"),
+            &format!("Startup fan retries exhausted: {error}"),
         );
     }
 
+    paths.publish("fanStartup", &serde_json::json!({"ready": restore.is_ok()}))?;
     run_periodic_worker(
         WORKER_NAME,
         SAMPLE_INTERVAL,
@@ -317,9 +331,34 @@ fn custom_fan_refresh_due(last_applied_at_unix: Option<u64>) -> bool {
     unix_timestamp().saturating_sub(last_applied_at_unix) >= CUSTOM_FAN_REFRESH_INTERVAL_SECS
 }
 
-fn restore_startup_state(
+// Runs once on a separate host-owned thread. Never delay the custom fan loop for NVML.
+pub(super) fn restore_optional_power(
+    paths: ServicePaths,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    for _ in 0..60 {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) { return; }
+        if let Ok(status) = paths.live("fanStartup") {
+            if status["ready"] != true { return; }
+            let started = std::time::Instant::now();
+            let result = restore_startup_power(&paths);
+            paths.record_timing("startup-power", started.elapsed());
+            if let Err(err) = result {
+                let _ = write_log_line(&paths.component_log("control-power"), "ERROR", &err.to_string());
+            }
+            // A platform profile can reset fans. Always reload under the fan lock.
+            let _ = restore_fans_with_retry(&paths, &stop);
+            return;
+        }
+        super::sleep_until_next_tick(std::time::Duration::from_millis(250), &stop);
+    }
+}
+
+fn restore_startup_power(
     paths: &ServicePaths,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let power_guard = POWER_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "Power apply lock poisoned")?;
     let snapshot = state::load_snapshot(paths)?;
     let power_profile = snapshot
         .active_power_profile
@@ -347,7 +386,7 @@ fn restore_startup_state(
         ),
     )?;
 
-    match apply_power_profile(
+    match apply_power_profile_unlocked(
         paths,
         ApplyPowerProfileRequest {
             profile_id: power_profile,
@@ -369,6 +408,31 @@ fn restore_startup_state(
         }
     }
 
+    drop(power_guard);
+    Ok(())
+}
+
+fn restore_fans_with_retry(
+    paths: &ServicePaths,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    for delay in [0, 250, 500, 1000, 2000, 4000] {
+        super::sleep_until_next_tick(std::time::Duration::from_millis(delay), stop);
+        if stop.load(std::sync::atomic::Ordering::SeqCst) { return Err("Stopping".into()); }
+        let started = std::time::Instant::now();
+        let result = restore_latest_fans(paths);
+        paths.record_timing("fan-startup-attempt", started.elapsed());
+        if result.is_ok() || delay == 4000 { return result; }
+    }
+    unreachable!()
+}
+
+fn restore_latest_fans(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _fan_apply_guard = FAN_APPLY_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| "Fan apply lock was poisoned.")?;
+    let snapshot = state::load_snapshot(paths)?;
     let fan_profile = snapshot
         .active_fan_profile
         .clone()
@@ -377,7 +441,7 @@ fn restore_startup_state(
     match fan_profile {
         FanProfileId::Custom => {
             if let Some(curves) = snapshot.active_fan_curves.clone() {
-                match apply_custom_fan_curves(
+                match apply_custom_fan_curves_unlocked(
                     paths,
                     ApplyCustomFanCurvesRequest {
                         curves,
@@ -395,6 +459,7 @@ fn restore_startup_state(
                         let detail = format!("Startup custom fan restore failed: {error}");
                         let _ =
                             write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+                        return Err(error);
                     }
                 }
             } else {
@@ -403,15 +468,17 @@ fn restore_startup_state(
                     "WARN",
                     "Startup fan restore skipped: Custom was active but no saved curve was present.",
                 );
+                return Err("Missing saved custom curve".into());
             }
         }
-        _ => match apply_fan_profile(
+        _ => match fan::apply_fan_profile(
             paths,
             ApplyFanProfileRequest {
                 profile_id: fan_profile,
             },
         ) {
             Ok(applied) => {
+                state::persist_fan_apply_success(paths, &applied)?;
                 let _ = write_log_line(
                     &paths.component_log("control-fan"),
                     "INFO",
@@ -421,6 +488,7 @@ fn restore_startup_state(
             Err(error) => {
                 let detail = format!("Startup fan restore failed: {error}");
                 let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+                return Err(error);
             }
         },
     }

@@ -30,8 +30,8 @@ pub const RELATION_PROCESSOR_CORE: i32 = 0;
 
 const WINRING_SERVICE_NAME: &str = "WinRing0_1_2_0";
 const WINRING_DEVICE_PATH: &str = r"\\.\WinRing0_1_2_0";
-const WINRING_ENABLE_ENV: &str = "AEROFORGE_ENABLE_WINRING0";
-const WINRING_DRIVER_PATH_ENV: &str = "AEROFORGE_WINRING0_DRIVER";
+const WINRING_ENABLE_ENV: &str = "POWERFORGE_ENABLE_WINRING0";
+const WINRING_DRIVER_PATH_ENV: &str = "POWERFORGE_WINRING0_DRIVER";
 const IA32_THERM_STATUS: u32 = 0x19C;
 const IA32_TEMPERATURE_TARGET: u32 = 0x1A2;
 const IA32_PACKAGE_THERM_STATUS: u32 = 0x1B1;
@@ -95,7 +95,7 @@ impl WinRingContext {
         if !winring_enabled() {
             cleanup_stale_staged_drivers(paths);
             return Err(
-                "WinRing0 CPU MSR/RAPL path is disabled by default because Defender commonly flags the legacy driver. Set AEROFORGE_ENABLE_WINRING0=1 and provide AEROFORGE_WINRING0_DRIVER or a pre-staged ProgramData driver only for explicit diagnostics."
+                "WinRing0 CPU MSR/RAPL path is disabled by default because Defender commonly flags the legacy driver. Set POWERFORGE_ENABLE_WINRING0=1 and provide POWERFORGE_WINRING0_DRIVER or a pre-staged ProgramData driver only for explicit diagnostics."
                     .into(),
             );
         }

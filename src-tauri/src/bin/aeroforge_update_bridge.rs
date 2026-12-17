@@ -84,7 +84,7 @@ fn installed_app_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     for key in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(root) = env::var_os(key).map(PathBuf::from) {
-            candidates.push(root.join("AeroForge Control").join("aeroforge-control.exe"));
+            candidates.push(root.join("PowerForge Control").join("powerforge-control.exe"));
         }
     }
     candidates
@@ -99,7 +99,7 @@ fn find_setup_exe(current_dir: &Path) -> Option<PathBuf> {
             path.file_name()
                 .and_then(|name| name.to_str())
                 .map(|name| {
-                    name.starts_with("AeroForge-Control-Setup-")
+                    name.starts_with("PowerForge-Control-Setup-")
                         && name.to_ascii_lowercase().ends_with(".exe")
                 })
                 .unwrap_or(false)
@@ -127,7 +127,7 @@ fn log_path() -> PathBuf {
     env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.noah.aeroforgecontrol")
+        .join("com.thepower.powerforge")
         .join("update-bridge.log")
 }
 

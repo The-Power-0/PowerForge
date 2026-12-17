@@ -1,12 +1,12 @@
 use std::{
     env,
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     path::PathBuf,
     process::Command,
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -15,32 +15,22 @@ use serde_json::Value;
 use super::models::{
     CapabilitySnapshot, CustomPowerBaseId, FanCurveSet, FanProfileId, GpuTuningState,
     LiveControlSnapshot, PowerProfileId, ProcessorStateSettings, ServiceStatus,
-    ServiceWorkerStatus, TelemetrySnapshot,
+    TelemetrySnapshot,
 };
 
-const PIPE_PATH: &str = r"\\.\pipe\AeroForgeService";
-const SERVICE_NAME: &str = "AeroForgeService";
-const FRESH_SUPERVISOR_MAX_AGE_SECONDS: u64 = 15;
+const PIPE_PATH: &str = r"\\.\pipe\PowerForgeService";
+const SERVICE_NAME: &str = "PowerForgeService";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const CRITICAL_WORKERS: &[&str] = &["control-worker", "ipc-worker"];
 
 fn default_true() -> bool {
     true
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CachedSupervisorSnapshot {
-    service: String,
-    worker_count: usize,
-    updated_at_unix: Option<u64>,
-    workers: Vec<ServiceWorkerStatus>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum PipeRequest {
     GetServiceStatus,
+    GetPollSnapshot,
     GetCapabilities,
     GetControlSnapshot,
     GetTelemetrySnapshot,
@@ -170,95 +160,18 @@ pub struct AppliedTelemetrySettingsPayload {
 }
 
 pub fn fetch_cached_service_status(pipe_error: &str) -> ServiceStatus {
-    build_cached_service_status(pipe_error, false)
-}
-
-pub fn fetch_fast_service_status() -> ServiceStatus {
-    build_cached_service_status(
-        "Using cached service supervisor snapshot for fast UI polling.",
-        true,
-    )
-}
-
-fn build_cached_service_status(detail_seed: &str, trust_fresh_snapshot: bool) -> ServiceStatus {
-    let state_dir = service_state_dir();
-    let supervisor_file = supervisor_file_path();
-    let cached_snapshot = fs::read_to_string(&supervisor_file)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<CachedSupervisorSnapshot>(&raw).ok());
-
-    let (service_name, worker_count, updated_at_unix, workers) =
-        if let Some(snapshot) = cached_snapshot {
-            (
-                snapshot.service,
-                snapshot.worker_count,
-                snapshot.updated_at_unix,
-                snapshot.workers,
-            )
-        } else {
-            (SERVICE_NAME.into(), 0, None, Vec::new())
-        };
-
-    let fresh = trust_fresh_snapshot && supervisor_is_fresh(updated_at_unix);
-    let worker_problem = critical_worker_problem(&workers);
-    let connected = fresh && worker_problem.is_none();
-    let missing_pipe_detail = if fresh {
-        if let Some(problem) = &worker_problem {
-            format!(
-                "AeroForge service supervisor is fresh, but service controls are degraded: {problem}. Snapshot: {}.",
-                supervisor_file.display()
-            )
-        } else {
-            format!(
-                "Loaded fresh AeroForge service supervisor snapshot from {}.",
-                supervisor_file.display()
-            )
-        }
-    } else if detail_seed.contains("os error 2") {
-        format!(
-            "{SERVICE_NAME} is not installed or is not running. Install AeroForge with the setup installer, or start {SERVICE_NAME}. Raw pipe error: {detail_seed}"
-        )
-    } else {
-        format!("Service unavailable: {detail_seed}")
-    };
-
-    let detail = if fresh {
-        missing_pipe_detail
-    } else if supervisor_file.exists() {
-        format!(
-            "{missing_pipe_detail}. Loaded cached supervisor snapshot from {}.",
-            supervisor_file.display()
-        )
-    } else {
-        missing_pipe_detail
-    };
-
     ServiceStatus {
-        connected,
+        connected: false,
         pipe_name: PIPE_PATH.into(),
-        service_name,
+        service_name: SERVICE_NAME.into(),
         version: None,
-        state_dir: Some(state_dir.display().to_string()),
-        supervisor_file: Some(supervisor_file.display().to_string()),
-        worker_count,
-        updated_at_unix,
-        workers,
-        detail,
+        state_dir: Some(service_state_dir().display().to_string()),
+        supervisor_file: None,
+        worker_count: 0,
+        updated_at_unix: None,
+        workers: Vec::new(),
+        detail: format!("Service unavailable: {pipe_error}"),
     }
-}
-
-fn supervisor_is_fresh(updated_at_unix: Option<u64>) -> bool {
-    let Some(updated_at_unix) = updated_at_unix else {
-        return false;
-    };
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-        return false;
-    };
-
-    now.as_secs()
-        .checked_sub(updated_at_unix)
-        .map(|age| age <= FRESH_SUPERVISOR_MAX_AGE_SECONDS)
-        .unwrap_or(false)
 }
 
 pub fn fetch_service_status() -> Result<ServiceStatus, Box<dyn std::error::Error + Send + Sync>> {
@@ -272,27 +185,9 @@ pub fn fetch_capabilities() -> Result<CapabilitySnapshot, Box<dyn std::error::Er
     Ok(serde_json::from_value::<CapabilitySnapshot>(payload)?)
 }
 
-pub fn fetch_cached_capabilities(
-) -> Result<CapabilitySnapshot, Box<dyn std::error::Error + Send + Sync>> {
-    let raw = fs::read_to_string(capabilities_file_path())?;
-    Ok(serde_json::from_str::<CapabilitySnapshot>(&raw)?)
-}
-
 pub fn fetch_telemetry() -> Result<TelemetrySnapshot, Box<dyn std::error::Error + Send + Sync>> {
     let payload = request(PipeRequest::GetTelemetrySnapshot)?;
     Ok(serde_json::from_value::<TelemetrySnapshot>(payload)?)
-}
-
-pub fn fetch_cached_telemetry(
-) -> Result<TelemetrySnapshot, Box<dyn std::error::Error + Send + Sync>> {
-    let raw = fs::read_to_string(telemetry_file_path())?;
-    Ok(serde_json::from_str::<TelemetrySnapshot>(&raw)?)
-}
-
-pub fn fetch_cached_live_controls(
-) -> Result<LiveControlSnapshot, Box<dyn std::error::Error + Send + Sync>> {
-    let raw = fs::read_to_string(control_file_path())?;
-    Ok(serde_json::from_str::<LiveControlSnapshot>(&raw)?)
 }
 
 pub fn fetch_live_controls() -> Result<LiveControlSnapshot, Box<dyn std::error::Error + Send + Sync>>
@@ -384,8 +279,36 @@ pub fn apply_telemetry_settings(
     )?)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServicePollPayload {
+    pub service: ServiceStatus,
+    pub telemetry: Option<TelemetrySnapshot>,
+    pub live_controls: Option<LiveControlSnapshot>,
+}
+
+pub fn fetch_poll_snapshot() -> Result<ServicePollPayload, Box<dyn std::error::Error + Send + Sync>> {
+    // A read-only poll must never restart a service or wait seconds for SCM.
+    let mut last = None;
+    for _ in 0..3 {
+        match OpenOptions::new().read(true).write(true).open(PIPE_PATH) {
+            Ok(pipe) => return Ok(serde_json::from_value(exchange(pipe, PipeRequest::GetPollSnapshot)?)?),
+            Err(error) if error.raw_os_error() == Some(231) => {
+                last = Some(error);
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("Pipe unavailable")).into())
+}
+
 fn request(command: PipeRequest) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-    let mut pipe = open_pipe_with_retry()?;
+    exchange(open_pipe_with_retry()?, command)
+}
+
+fn exchange(mut pipe: std::fs::File, command: PipeRequest)
+    -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
     let serialized = serde_json::to_string(&command)?;
     pipe.write_all(serialized.as_bytes())?;
     pipe.write_all(b"\n")?;
@@ -429,69 +352,23 @@ fn open_pipe_with_retry() -> Result<std::fs::File, Box<dyn std::error::Error + S
 }
 
 pub fn ensure_service_running() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let worker_problem = cached_supervisor_worker_problem();
     let service_state = query_service_state()?;
-
-    match (service_state.as_deref(), worker_problem) {
-        (Some("RUNNING"), Some(problem)) => {
-            stop_service_best_effort()?;
-            wait_for_service_state("STOPPED", Duration::from_secs(8)).ok();
-            start_service()?;
-            wait_for_service_state("RUNNING", Duration::from_secs(12))?;
-            Ok(format!(
-                "Restarted {SERVICE_NAME} because its worker state was unhealthy: {problem}."
-            ))
-        }
-        (Some("RUNNING"), None) => Ok(format!("{SERVICE_NAME} is already running.")),
-        (Some(_), _) => {
+    match service_state.as_deref() {
+        Some("RUNNING") => Ok(format!("{SERVICE_NAME} is already running.")),
+        Some(_) => {
             start_service()?;
             wait_for_service_state("RUNNING", Duration::from_secs(12))?;
             Ok(format!("Started {SERVICE_NAME}."))
         }
-        (None, _) => Err(format!("{SERVICE_NAME} is not installed.").into()),
+        None => Err(format!("{SERVICE_NAME} is not installed.").into()),
     }
 }
 
 fn should_try_service_recovery(error: &std::io::Error) -> bool {
-    if cached_supervisor_worker_problem().is_some() {
-        return true;
-    }
-
     matches!(
         error.kind(),
         std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-    ) || matches!(error.raw_os_error(), Some(2) | Some(231))
-}
-
-fn cached_supervisor_worker_problem() -> Option<String> {
-    let raw = fs::read_to_string(supervisor_file_path()).ok()?;
-    let snapshot = serde_json::from_str::<CachedSupervisorSnapshot>(&raw).ok()?;
-    critical_worker_problem(&snapshot.workers)
-}
-
-fn critical_worker_problem(workers: &[ServiceWorkerStatus]) -> Option<String> {
-    for worker_name in CRITICAL_WORKERS {
-        let Some(worker) = workers.iter().find(|worker| worker.name == *worker_name) else {
-            return Some(format!(
-                "{worker_name} is missing from the supervisor snapshot"
-            ));
-        };
-        let state = worker.state.trim().to_ascii_lowercase();
-        if !matches!(state.as_str(), "running" | "starting") {
-            return Some(format!(
-                "{} is {}{}",
-                worker.name,
-                worker.state,
-                worker
-                    .last_error
-                    .as_deref()
-                    .map(|error| format!(" ({error})"))
-                    .unwrap_or_default()
-            ));
-        }
-    }
-
-    None
+    ) || matches!(error.raw_os_error(), Some(2))
 }
 
 fn query_service_state() -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
@@ -573,23 +450,7 @@ fn service_state_dir() -> PathBuf {
     env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-        .join("AeroForge")
+        .join("PowerForge")
         .join("Service")
         .join("state")
-}
-
-fn telemetry_file_path() -> PathBuf {
-    service_state_dir().join("telemetry.json")
-}
-
-fn control_file_path() -> PathBuf {
-    service_state_dir().join("control.json")
-}
-
-fn capabilities_file_path() -> PathBuf {
-    service_state_dir().join("capabilities.json")
-}
-
-fn supervisor_file_path() -> PathBuf {
-    service_state_dir().join("supervisor.json")
 }

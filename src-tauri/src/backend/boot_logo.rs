@@ -62,7 +62,7 @@ fn sanitize_file_stem(file_name: &str) -> String {
     let stem = Path::new(file_name)
         .file_stem()
         .and_then(|value| value.to_str())
-        .unwrap_or("aeroforge-boot-logo");
+        .unwrap_or("powerforge-boot-logo");
 
     let mut sanitized = String::new();
     for ch in stem.chars() {
@@ -74,7 +74,7 @@ fn sanitize_file_stem(file_name: &str) -> String {
     }
 
     if sanitized.is_empty() {
-        "aeroforge-boot-logo".into()
+        "powerforge-boot-logo".into()
     } else {
         sanitized
     }

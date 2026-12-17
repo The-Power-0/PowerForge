@@ -1,17 +1,19 @@
 param(
   [switch]$Uninstall,
-  [string]$ServiceSource = (Join-Path $PSScriptRoot 'aeroforge-service.exe')
+  [switch]$ImmediateStartup,
+  [string]$ServiceSource = (Join-Path $PSScriptRoot 'powerforge-service.exe')
 )
 
 $ErrorActionPreference = 'Stop'
 
-$serviceName = 'AeroForgeService'
-$displayName = 'AeroForge Service'
-$serviceRoot = Join-Path $env:ProgramData 'AeroForge\Service'
+$serviceName = 'PowerForgeService'
+$startupMode = if ($ImmediateStartup) { 'auto' } else { 'delayed-auto' }
+$displayName = 'PowerForge Service'
+$serviceRoot = Join-Path $env:ProgramData 'PowerForge\Service'
 $serviceBinDir = Join-Path $serviceRoot 'bin'
 $serviceDriverDir = Join-Path $serviceRoot 'drivers'
 $serviceLogDir = Join-Path $serviceRoot 'logs'
-$installedExe = Join-Path $serviceBinDir 'aeroforge-service.exe'
+$installedExe = Join-Path $serviceBinDir 'powerforge-service.exe'
 $pawnIoIntelMsrSource = Join-Path $PSScriptRoot 'IntelMSR.bin'
 $pawnIoIntelMsrInstalled = Join-Path $serviceDriverDir 'IntelMSR.bin'
 $script:LogFile = Join-Path $serviceLogDir 'installer-service.log'
@@ -20,7 +22,7 @@ function Initialize-InstallLog {
   try {
     New-Item -ItemType Directory -Force -Path $serviceLogDir | Out-Null
   } catch {
-    $fallbackRoot = Join-Path $env:TEMP 'AeroForge\Service\logs'
+    $fallbackRoot = Join-Path $env:TEMP 'PowerForge\Service\logs'
     New-Item -ItemType Directory -Force -Path $fallbackRoot | Out-Null
     $script:LogFile = Join-Path $fallbackRoot 'installer-service.log'
   }
@@ -76,7 +78,7 @@ function Invoke-Sc {
   return $output
 }
 
-function Get-AeroForgeServicePid {
+function Get-PowerForgeServicePid {
   try {
     $output = & sc.exe queryex $serviceName 2>&1
     foreach ($line in $output) {
@@ -91,16 +93,16 @@ function Get-AeroForgeServicePid {
   return 0
 }
 
-function Stop-AeroForgeServiceProcesses {
+function Stop-PowerForgeServiceProcesses {
   param([string]$Reason = 'service binary update')
 
   $pids = @()
-  $servicePid = Get-AeroForgeServicePid
+  $servicePid = Get-PowerForgeServicePid
   if ($servicePid -gt 0) {
     $pids += $servicePid
   }
 
-  $namedProcesses = Get-Process aeroforge-service -ErrorAction SilentlyContinue
+  $namedProcesses = Get-Process powerforge-service -ErrorAction SilentlyContinue
   foreach ($process in $namedProcesses) {
     if ($pids -notcontains $process.Id) {
       $pids += $process.Id
@@ -109,7 +111,7 @@ function Stop-AeroForgeServiceProcesses {
 
   foreach ($targetPid in $pids | Select-Object -Unique) {
     try {
-      Write-InstallLog "Terminating aeroforge-service PID $targetPid for $Reason."
+      Write-InstallLog "Terminating powerforge-service PID $targetPid for $Reason."
       Stop-Process -Id $targetPid -Force -ErrorAction Stop
     } catch {
       Write-InstallLog "Stop-Process failed for PID ${targetPid}: $($_.Exception.Message)"
@@ -121,7 +123,7 @@ function Stop-AeroForgeServiceProcesses {
 
   $deadline = (Get-Date).AddSeconds(15)
   do {
-    $remaining = Get-LiveAeroForgeServiceProcesses
+    $remaining = Get-LivePowerForgeServiceProcesses
     if (-not $remaining) {
       return
     }
@@ -129,17 +131,17 @@ function Stop-AeroForgeServiceProcesses {
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
 
-  $remaining = Get-LiveAeroForgeServiceProcesses
+  $remaining = Get-LivePowerForgeServiceProcesses
   if (-not $remaining) {
     return
   }
 
   $remainingIds = ($remaining | Select-Object -ExpandProperty ProcessId) -join ', '
-  throw "aeroforge-service process still running after termination wait. Remaining PID(s): $remainingIds"
+  throw "powerforge-service process still running after termination wait. Remaining PID(s): $remainingIds"
 }
 
-function Get-LiveAeroForgeServiceProcesses {
-  $processes = @(Get-CimInstance Win32_Process -Filter "Name='aeroforge-service.exe'" -ErrorAction SilentlyContinue)
+function Get-LivePowerForgeServiceProcesses {
+  $processes = @(Get-CimInstance Win32_Process -Filter "Name='powerforge-service.exe'" -ErrorAction SilentlyContinue)
   if (-not $processes) {
     return @()
   }
@@ -156,7 +158,7 @@ function Get-LiveAeroForgeServiceProcesses {
     }
 
     if ($threadCount -le 0 -and $handleCount -le 0) {
-      Write-InstallLog "Ignoring stale terminated aeroforge-service PID $($process.ProcessId) with 0 threads and 0 handles." | Out-Null
+      Write-InstallLog "Ignoring stale terminated powerforge-service PID $($process.ProcessId) with 0 threads and 0 handles." | Out-Null
       continue
     }
 
@@ -185,13 +187,13 @@ function Copy-WithRetry {
         throw "Could not copy $Source to $Destination after retrying: $($_.Exception.Message)"
       }
       Write-InstallLog "Copy retry after error: $($_.Exception.Message)"
-      Stop-AeroForgeServiceProcesses -Reason 'locked service binary copy retry'
+      Stop-PowerForgeServiceProcesses -Reason 'locked service binary copy retry'
       Start-Sleep -Milliseconds 500
     }
   } while ($true)
 }
 
-function Get-AeroForgeService {
+function Get-PowerForgeService {
   Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 }
 
@@ -200,20 +202,20 @@ function Wait-ServiceDeleted {
 
   $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
   do {
-    if (-not (Get-AeroForgeService)) {
+    if (-not (Get-PowerForgeService)) {
       return $true
     }
-    Stop-AeroForgeServiceProcesses -Reason 'delete wait cleanup' | Out-Null
+    Stop-PowerForgeServiceProcesses -Reason 'delete wait cleanup' | Out-Null
     Start-Sleep -Milliseconds 500
   } while ((Get-Date) -lt $deadline)
 
   return $false
 }
 
-function Stop-AeroForgeService {
-  $service = Get-AeroForgeService
+function Stop-PowerForgeService {
+  $service = Get-PowerForgeService
   if (-not $service) {
-    Stop-AeroForgeServiceProcesses -Reason 'orphan service process cleanup'
+    Stop-PowerForgeServiceProcesses -Reason 'orphan service process cleanup'
     return
   }
 
@@ -222,24 +224,24 @@ function Stop-AeroForgeService {
     Invoke-Sc -Arguments @('stop', $serviceName) -AllowedExitCodes @(0, 1062) | Out-Null
     $deadline = (Get-Date).AddSeconds(25)
     do {
-      $service = Get-AeroForgeService
+      $service = Get-PowerForgeService
       if (-not $service -or $service.Status -eq 'Stopped') {
         break
       }
       Start-Sleep -Milliseconds 500
     } while ((Get-Date) -lt $deadline)
 
-    $service = Get-AeroForgeService
+    $service = Get-PowerForgeService
     if ($service -and $service.Status -ne 'Stopped') {
       Write-InstallLog "$serviceName did not stop cleanly; terminating service process if still present."
     }
   }
 
-  Stop-AeroForgeServiceProcesses -Reason 'service stop'
+  Stop-PowerForgeServiceProcesses -Reason 'service stop'
 }
 
-function Disable-AeroForgeServiceForRemoval {
-  if (-not (Get-AeroForgeService)) {
+function Disable-PowerForgeServiceForRemoval {
+  if (-not (Get-PowerForgeService)) {
     return
   }
 
@@ -247,8 +249,8 @@ function Disable-AeroForgeServiceForRemoval {
   Invoke-Sc -Arguments @('config', $serviceName, 'start=', 'disabled') -AllowedExitCodes @(0, 1060) | Out-Null
 }
 
-function Remove-AeroForgeServiceRegistration {
-  if (-not (Get-AeroForgeService)) {
+function Remove-PowerForgeServiceRegistration {
+  if (-not (Get-PowerForgeService)) {
     return
   }
 
@@ -260,7 +262,7 @@ function Remove-AeroForgeServiceRegistration {
     if (Wait-ServiceDeleted -TimeoutSeconds 10) {
       return
     }
-    Stop-AeroForgeServiceProcesses -Reason 'service delete retry'
+    Stop-PowerForgeServiceProcesses -Reason 'service delete retry'
     Start-Sleep -Seconds 1
   } while ($attempts -lt 3)
 
@@ -271,7 +273,7 @@ function Remove-AeroForgeServiceRegistration {
 function Wait-ServiceRunning {
   $deadline = (Get-Date).AddSeconds(25)
   do {
-    $service = Get-AeroForgeService
+    $service = Get-PowerForgeService
     if ($service -and $service.Status -eq 'Running') {
       return
     }
@@ -282,9 +284,9 @@ function Wait-ServiceRunning {
   throw "$serviceName did not reach Running state before timeout."
 }
 
-function Install-AeroForgeService {
+function Install-PowerForgeService {
   if (-not (Test-Path -LiteralPath $ServiceSource)) {
-    Fail-Install "Bundled AeroForge service binary not found at $ServiceSource." 20
+    Fail-Install "Bundled PowerForge service binary not found at $ServiceSource." 20
   }
 
   $resolvedSource = (Resolve-Path -LiteralPath $ServiceSource).Path
@@ -292,11 +294,11 @@ function Install-AeroForgeService {
 
   New-Item -ItemType Directory -Force -Path $serviceBinDir | Out-Null
   New-Item -ItemType Directory -Force -Path $serviceDriverDir | Out-Null
-  Stop-AeroForgeService
+  Stop-PowerForgeService
   Copy-WithRetry -Source $resolvedSource -Destination $installedExe
   Install-LowLevelModules
 
-  $existingService = Get-AeroForgeService
+  $existingService = Get-PowerForgeService
   if ($existingService) {
     Write-InstallLog "$serviceName already exists; reconfiguring existing service."
     Invoke-Sc -Arguments @('config', $serviceName, 'binPath=', "`"$installedExe`"") | Out-Null
@@ -315,7 +317,7 @@ function Install-AeroForgeService {
     ) | Out-Null
   }
 
-  Invoke-Sc -Arguments @('config', $serviceName, 'start=', 'delayed-auto') | Out-Null
+  Invoke-Sc -Arguments @('config', $serviceName, 'start=', $startupMode) | Out-Null
   Invoke-Sc -Arguments @(
     'failure',
     $serviceName,
@@ -327,7 +329,7 @@ function Install-AeroForgeService {
 
   Invoke-Sc -Arguments @('start', $serviceName) -AllowedExitCodes @(0, 1056) | Out-Null
   Wait-ServiceRunning
-  Write-InstallLog "Installed $serviceName at $installedExe with delayed automatic startup and restart-on-failure actions."
+  Write-InstallLog "Installed $serviceName at $installedExe with startup mode $startupMode and restart-on-failure actions."
 }
 
 function Install-LowLevelModules {
@@ -335,18 +337,18 @@ function Install-LowLevelModules {
     Copy-Item -LiteralPath $pawnIoIntelMsrSource -Destination $pawnIoIntelMsrInstalled -Force
     Write-InstallLog "Staged optional PawnIO IntelMSR module at $pawnIoIntelMsrInstalled."
   } else {
-    Write-InstallLog "Optional PawnIO IntelMSR module was not bundled; CPU RAPL through PawnIO will remain unavailable unless AEROFORGE_PAWNIO_MODULE is set."
+    Write-InstallLog "Optional PawnIO IntelMSR module was not bundled; CPU RAPL through PawnIO will remain unavailable unless POWERFORGE_PAWNIO_MODULE is set."
   }
 }
 
-function Uninstall-AeroForgeService {
+function Uninstall-PowerForgeService {
   Write-InstallLog "Uninstall requested for $serviceName."
-  Disable-AeroForgeServiceForRemoval
-  Stop-AeroForgeService
-  if (Get-AeroForgeService) {
-    Remove-AeroForgeServiceRegistration
+  Disable-PowerForgeServiceForRemoval
+  Stop-PowerForgeService
+  if (Get-PowerForgeService) {
+    Remove-PowerForgeServiceRegistration
   }
-  Stop-AeroForgeServiceProcesses -Reason 'uninstall'
+  Stop-PowerForgeServiceProcesses -Reason 'uninstall'
   if (Test-Path -LiteralPath $installedExe) {
     Remove-Item -LiteralPath $installedExe -Force -ErrorAction SilentlyContinue
   }
@@ -354,7 +356,7 @@ function Uninstall-AeroForgeService {
 }
 
 Initialize-InstallLog
-Write-InstallLog "AeroForge service installer started. Uninstall=$Uninstall Source=$ServiceSource User=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+Write-InstallLog "PowerForge service installer started. Uninstall=$Uninstall Source=$ServiceSource User=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
 if (-not (Test-IsAdmin)) {
   Fail-Install "Administrator rights are required to install or remove $serviceName." 11
@@ -362,9 +364,9 @@ if (-not (Test-IsAdmin)) {
 
 try {
   if ($Uninstall) {
-    Uninstall-AeroForgeService
+    Uninstall-PowerForgeService
   } else {
-    Install-AeroForgeService
+    Install-PowerForgeService
   }
   exit 0
 } catch {

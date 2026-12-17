@@ -38,11 +38,11 @@ fn run(
     let mut sampler = LowLevelSampler::new();
 
     while !stop_flag.load(Ordering::SeqCst) {
-        let snapshot = sampler.sample(&paths)?;
-        std::fs::write(
-            paths.worker_snapshot("lowlevel"),
-            serde_json::to_string_pretty(&snapshot)?,
-        )?;
+        let started = Instant::now();
+        let result = sampler.sample(&paths);
+        paths.record_timing(WORKER_NAME, started.elapsed());
+        let snapshot = result?;
+        paths.publish("lowlevel", &snapshot)?;
 
         let _ = event_tx.send(WorkerEvent {
             worker: WORKER_NAME,
@@ -52,7 +52,10 @@ fn run(
             timestamp_unix: unix_timestamp(),
         });
 
-        sleep_until_next_tick(SAMPLE_INTERVAL, &stop_flag);
+        let interval = if super::gaming::reduced_polling(&paths) {
+            Duration::from_secs(3)
+        } else { SAMPLE_INTERVAL };
+        sleep_until_next_tick(interval, &stop_flag);
     }
 
     Ok(())
@@ -81,7 +84,7 @@ impl MsrProvider {
     fn detail(&self, sampled_processor_count: usize, logical_processor_count: usize) -> String {
         match self {
             Self::PawnIo(context) => format!(
-                "PawnIO MSR provider active from {}. RAPL telemetry is sampled through a restricted AeroForge module across {} logical processors.",
+                "PawnIO MSR provider active from {}. RAPL telemetry is sampled through a restricted PowerForge module across {} logical processors.",
                 context.module_path.display(),
                 logical_processor_count
             ),

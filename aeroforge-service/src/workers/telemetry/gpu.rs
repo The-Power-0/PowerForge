@@ -108,7 +108,7 @@ struct NvmlApi {
 
 // ── Statics ───────────────────────────────────────────────────────────────────
 
-static NVML_API: OnceLock<Option<NvmlApi>> = OnceLock::new();
+static NVML_API: OnceLock<NvmlApi> = OnceLock::new();
 static GPU_TELEMETRY_CACHE: OnceLock<Arc<Mutex<GpuTelemetryCache>>> = OnceLock::new();
 
 // ── Cache ─────────────────────────────────────────────────────────────────────
@@ -184,7 +184,7 @@ pub fn read_gpu_snapshot(paths: &ServicePaths) -> GpuSnapshot {
             paths,
             "telemetry-nvidia-gpu",
             &cache,
-            NVIDIA_GPU_REFRESH_INTERVAL,
+            if super::super::gaming::reduced_polling(paths) { Duration::from_secs(3) } else { NVIDIA_GPU_REFRESH_INTERVAL },
             |s| s.last_refresh().is_none(),
             query_nvml_snapshot,
             |s, r| {
@@ -203,6 +203,10 @@ pub fn read_gpu_snapshot(paths: &ServicePaths) -> GpuSnapshot {
     // Scan every 5 s.  Checks the loaded module list of every running process
     // for NVIDIA dGPU-specific DLLs (D3D, OpenGL, Vulkan, CUDA UMDs).
     // This is a pure CPU operation — the GPU is never contacted.
+    if scan_due && paths.live("gaming").ok().and_then(|v| v["active"].as_bool()).unwrap_or(false) {
+        // Do not enumerate game modules or force a sleeping adapter awake.
+        return GpuSnapshot::default();
+    }
     if scan_due {
         {
             cache.lock().expect("gpu cache lock").last_process_scan = Some(now);
@@ -350,7 +354,12 @@ fn log_active_transition(paths: &ServicePaths, cache: &mut GpuTelemetryCache, ac
 // ── NVML snapshot ─────────────────────────────────────────────────────────────
 
 fn query_nvml_snapshot() -> Result<GpuSnapshot, Box<dyn std::error::Error + Send + Sync>> {
-    if let Some(api) = NVML_API.get_or_init(load_nvml_api).as_ref() {
+    if NVML_API.get().is_none() {
+        if let Some(api) = load_nvml_api() {
+            let _ = NVML_API.set(api);
+        }
+    }
+    if let Some(api) = NVML_API.get() {
         if let Ok(snapshot) = read_nvml_snapshot(api) {
             return Ok(snapshot);
         }

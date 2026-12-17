@@ -151,15 +151,15 @@ fn preferred_installed_hotkey_helper_path() -> Option<PathBuf> {
     if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
         candidates.push(
             PathBuf::from(local_app_data)
-                .join("AeroForge Control")
-                .join("aeroforge-hotkey-helper.exe"),
+                .join("PowerForge Control")
+                .join("powerforge-hotkey-helper.exe"),
         );
     }
     if let Some(program_files) = env::var_os("ProgramFiles") {
         candidates.push(
             PathBuf::from(program_files)
-                .join("AeroForge Control")
-                .join("aeroforge-hotkey-helper.exe"),
+                .join("PowerForge Control")
+                .join("powerforge-hotkey-helper.exe"),
         );
     }
 
@@ -167,7 +167,7 @@ fn preferred_installed_hotkey_helper_path() -> Option<PathBuf> {
         helper_path.exists()
             && helper_path
                 .parent()
-                .map(|parent| parent.join("aeroforge-control.exe").exists())
+                .map(|parent| parent.join("powerforge-control.exe").exists())
                 .unwrap_or(false)
     })
 }
@@ -176,7 +176,7 @@ fn preferred_installed_hotkey_helper_path() -> Option<PathBuf> {
 fn current_directory_hotkey_helper_path() -> Option<PathBuf> {
     env::current_exe().ok().and_then(|path| {
         path.parent()
-            .map(|parent| parent.join("aeroforge-hotkey-helper.exe"))
+            .map(|parent| parent.join("powerforge-hotkey-helper.exe"))
     })
 }
 
@@ -206,7 +206,7 @@ fn ensure_hotkey_helper_startup(helper_path: &PathBuf, log_path: &Option<PathBuf
         return;
     }
 
-    let value_name = to_wide("AeroForgeHotkeyHelper");
+    let value_name = to_wide("PowerForgeHotkeyHelper");
     let command = format!("\"{}\" --daemon", helper_path.display());
     let command_wide = to_wide(&command);
     let data_bytes = unsafe {
@@ -254,12 +254,12 @@ fn bring_main_window_forward(app_handle: &AppHandle, log_path: &Option<PathBuf>)
                 write_listener_log(log_path, &detail);
             }
             Err(error) => {
-                write_listener_log(log_path, &format!("failed to get AeroForge HWND: {error}"));
+                write_listener_log(log_path, &format!("failed to get PowerForge HWND: {error}"));
             }
         }
-        log::info!("Nitro key pressed; AeroForge main window was focused.");
+        log::info!("Nitro key pressed; PowerForge main window was focused.");
     } else {
-        log::warn!("Nitro key pressed, but the AeroForge main window was not available.");
+        log::warn!("Nitro key pressed, but the PowerForge main window was not available.");
         write_listener_log(
             log_path,
             "main window unavailable during Nitro key focus request",
@@ -271,8 +271,8 @@ fn bring_main_window_forward(app_handle: &AppHandle, log_path: &Option<PathBuf>)
 fn run_raw_input_loop(
     log_path: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let class_name = to_wide("AeroForgeNitroKeyRawInputWindow");
-    let window_name = to_wide("AeroForge Nitro Key Listener");
+    let class_name = to_wide("PowerForgeNitroKeyRawInputWindow");
+    let window_name = to_wide("PowerForge Nitro Key Listener");
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     if instance.is_null() {
         return Err(std::io::Error::last_os_error().into());
