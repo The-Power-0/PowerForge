@@ -1884,6 +1884,8 @@ function App() {
   }
   persistStagedControlsRef.current = persistStagedControls
 
+  // Profile commands persist accepted values. Saving here too would write every
+  // slider movement and could persist a rejected profile before its reply.
   useEffect(() => {
     if (!initializedPersistenceRef.current) {
       initializedPersistenceRef.current = true
@@ -1892,10 +1894,6 @@ function App() {
 
     void persistStagedControlsRef.current()
   }, [
-    activePowerProfile,
-    customProcessorState.min,
-    customProcessorState.max,
-    customPowerBase,
     smartChargingEnabled,
     processorStateControlEnabled,
     nvidiaTelemetryEnabled,
@@ -2126,7 +2124,7 @@ function App() {
     detail: string,
     payload: Record<string, unknown> = {},
   ) {
-    if (!isDesktopRuntime() || activeTabRef.current !== 'debug' || document.visibilityState !== 'visible') {
+    if (!isDesktopRuntime() || activeTabRef.current !== 'debug' || !document.hasFocus() || document.visibilityState !== 'visible') {
       return
     }
 
@@ -2257,6 +2255,7 @@ function App() {
   }
 
   async function refreshCachedLiveControlsAfterApply() {
+    if (!document.hasFocus() || document.visibilityState !== 'visible') return
     const revision = controlApplyRevisionRef.current
 
     try {
@@ -2555,10 +2554,22 @@ function App() {
       rafId = window.requestAnimationFrame(step)
     }
 
-    rafId = window.requestAnimationFrame(step)
+    function syncFrameSampling() {
+      window.cancelAnimationFrame(rafId)
+      if (!document.hasFocus() || document.visibilityState !== 'visible') return
+      previousTimestamp = frameCount = totalDeltaMs = maxDeltaMs = longFrameCount = 0
+      rafId = window.requestAnimationFrame(step)
+    }
+    window.addEventListener('focus', syncFrameSampling)
+    window.addEventListener('blur', syncFrameSampling)
+    document.addEventListener('visibilitychange', syncFrameSampling)
+    syncFrameSampling()
 
     return () => {
       cancelled = true
+      window.removeEventListener('focus', syncFrameSampling)
+      window.removeEventListener('blur', syncFrameSampling)
+      document.removeEventListener('visibilitychange', syncFrameSampling)
       window.cancelAnimationFrame(rafId)
     }
   }, [activeTab])

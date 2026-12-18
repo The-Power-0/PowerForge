@@ -8,7 +8,7 @@ mod telemetry;
 
 use std::{
     collections::BTreeMap,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::mpsc::{self, Receiver, Sender},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -103,7 +103,6 @@ impl ServiceHost {
 
         handles.push(spawn_supervisor(
             self.paths.clone(),
-            self.stop_flag.clone(),
             event_rx,
         )?);
 
@@ -273,7 +272,6 @@ fn spawn_worker(
 
 fn spawn_supervisor(
     paths: ServicePaths,
-    stop_flag: Arc<AtomicBool>,
     event_rx: Receiver<WorkerEvent>,
 ) -> Result<JoinHandle<()>, Box<dyn std::error::Error + Send + Sync>> {
     write_log_line(
@@ -290,7 +288,7 @@ fn spawn_supervisor(
             let mut last_publish = None::<std::time::Instant>;
             loop {
                 let urgent;
-                match event_rx.recv_timeout(Duration::from_secs(1)) {
+                match event_rx.recv() {
                     Ok(event) => {
                         urgent = !matches!(event.state, WorkerState::Running)
                             || !workers.get(event.worker).is_some_and(|v| matches!(v.state, WorkerState::Running));
@@ -307,13 +305,8 @@ fn spawn_supervisor(
                             },
                         );
                     }
-                    Err(RecvTimeoutError::Timeout) => {
-                        if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                            let _ = persist_supervisor_snapshot(&paths, &workers);
-                        }
-                        continue;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => {
+                    // The last worker dropping its sender ends the supervisor.
+                    Err(_) => {
                         let _ = persist_supervisor_snapshot(&paths, &workers);
                         break;
                     }
@@ -353,8 +346,7 @@ pub fn notify_workers() {
 
 // No timed wakeups when firmware owns cooling and the dashboard has no readers.
 // Recheck the predicate under the same mutex used by notify_workers to avoid lost wakes.
-pub fn wait_for_work(paths: &ServicePaths, stop: &AtomicBool, custom_only: bool) -> bool {
-    let ready = || if custom_only { gaming::custom(paths) } else { gaming::sample_hardware(paths) };
+pub fn wait_for_work(stop: &AtomicBool, ready: impl Fn() -> bool) -> bool {
     if !ready() {
         let guard = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         drop(STOP_WAKE.wait_while(guard, |_| !stop.load(Ordering::SeqCst) && !ready()));
@@ -397,7 +389,9 @@ pub fn run_periodic_worker(
         if matches!(name, "control-worker" | "telemetry-worker" | "gpu-worker") {
             let custom_only = name == "control-worker";
             if idle_at_start || (custom_only && !gaming::custom(&paths)) || (!custom_only && !gaming::sample_hardware(&paths)) {
-                if !wait_for_work(&paths, &stop_flag, custom_only) { break; }
+                if !wait_for_work(&stop_flag, || {
+                    if custom_only { gaming::custom(&paths) } else { gaming::sample_hardware(&paths) }
+                }) { break; }
                 continue;
             }
         }
@@ -417,4 +411,39 @@ pub fn unix_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn parked_workers_resume_on_demand_custom_or_stop() {
+        let paths = ServicePaths::test_store();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let mut handles = Vec::new();
+        for kind in ["sensors", "control", "shutdown"] {
+            let (paths, stop, tx) = (paths.clone(), stop.clone(), tx.clone());
+            handles.push(thread::spawn(move || {
+                let running = wait_for_work(&stop, || match kind {
+                    "sensors" => gaming::sample_hardware(&paths),
+                    "control" => gaming::custom(&paths),
+                    _ => false,
+                });
+                tx.send((kind, running)).unwrap();
+            }));
+        }
+        let timeout = Duration::from_secs(3);
+        paths.publish("telemetryDemand", &true).unwrap();
+        notify_workers();
+        assert_eq!(rx.recv_timeout(timeout).unwrap(), ("sensors", true));
+        paths.publish("control", &serde_json::json!({"activeFanProfile":"custom"})).unwrap();
+        notify_workers();
+        assert_eq!(rx.recv_timeout(timeout).unwrap(), ("control", true));
+        stop.store(true, Ordering::SeqCst);
+        notify_workers();
+        assert_eq!(rx.recv_timeout(timeout).unwrap(), ("shutdown", false));
+        for worker in handles { worker.join().unwrap(); }
+    }
 }

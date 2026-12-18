@@ -134,7 +134,7 @@ fn gpu_tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send
     let allowed = custom || (!gaming::active(paths) &&
         power::read_power_snapshot().is_ok_and(|p| p.ac_plugged_in));
     let snapshot = if enabled && allowed && !paths.recent("gpuFailed", std::time::Duration::from_secs(30)) {
-        gpu::read_gpu_snapshot().unwrap_or_else(|_| {
+        gpu::read_gpu_snapshot(!gaming::demand(paths)).unwrap_or_else(|_| {
             let _ = paths.publish("gpuFailed", &true);
             models::GpuSnapshot::default()
         })

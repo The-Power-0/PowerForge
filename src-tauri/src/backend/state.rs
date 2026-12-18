@@ -107,15 +107,14 @@ impl BackendState {
         &self,
         snapshot: ControlSnapshot,
     ) -> Result<ControlSnapshot, Box<dyn std::error::Error + Send + Sync>> {
-        {
-            let mut controls = self
-                .controls
-                .write()
-                .expect("backend controls lock poisoned");
+        // Serialize settings writers and skip identical snapshots, including
+        // startup hydration and repeated presses of the same profile.
+        let mut controls = self.controls.write().expect("backend controls lock poisoned");
+        let serialized = serde_json::to_vec_pretty(&snapshot)?;
+        if serialized != serde_json::to_vec_pretty(&*controls)? {
+            fs::write(&self.config_file, serialized)?;
             *controls = snapshot.clone();
         }
-
-        self.persist_controls()?;
         Ok(snapshot)
     }
 

@@ -40,7 +40,7 @@ fn run(
     while !stop_flag.load(Ordering::SeqCst) {
         if !super::gaming::sample_hardware(&paths) {
             sampler.last_rapl_energy = None;
-            if !super::wait_for_work(&paths, &stop_flag, false) { break; }
+            if !super::wait_for_work(&stop_flag, || super::gaming::sample_hardware(&paths)) { break; }
         }
         let started = Instant::now();
         let result = sampler.sample(&paths);

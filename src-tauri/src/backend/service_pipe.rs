@@ -339,8 +339,17 @@ fn open_pipe_with_retry() -> Result<std::fs::File, Box<dyn std::error::Error + S
                     recovery_attempted = true;
                     let _ = ensure_service_running();
                 }
+                // A dashboard read may have just taken the only pipe instance.
+                // Wake as soon as Windows reports a listener instead of adding
+                // 100 ms to a preset click. Missing instances use bounded backoff.
+                if error.raw_os_error() == Some(231) {
+                    let name = PIPE_PATH.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+                    unsafe { windows_sys::Win32::System::Pipes::WaitNamedPipeW(name.as_ptr(), 100); }
+                } else {
+                    let delay_ms = match attempt { 0 => 1, 1 => 5, _ => 100 };
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
                 last_error = Some(error);
-                thread::sleep(Duration::from_millis(100));
             }
         }
     }

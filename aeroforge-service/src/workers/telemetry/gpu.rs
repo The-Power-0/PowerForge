@@ -56,12 +56,12 @@ struct NvmlApi {
 
 static NVML_API: OnceLock<NvmlApi> = OnceLock::new();
 // Called only by the dedicated GPU worker. A missed sample expires immediately.
-pub fn read_gpu_snapshot() -> Result<GpuSnapshot, Box<dyn std::error::Error + Send + Sync>> {
+pub fn read_gpu_snapshot(temperature_only: bool) -> Result<GpuSnapshot, Box<dyn std::error::Error + Send + Sync>> {
     if NVML_API.get().is_none() {
         let api = load_nvml_api().ok_or("NVML unavailable")?;
         let _ = NVML_API.set(api);
     }
-    read_nvml_snapshot(NVML_API.get().ok_or("NVML unavailable")?)
+    read_nvml_snapshot(NVML_API.get().ok_or("NVML unavailable")?, temperature_only)
 }
 
 fn load_nvml_api() -> Option<NvmlApi> {
@@ -131,6 +131,7 @@ fn load_nvml_api() -> Option<NvmlApi> {
 
 fn read_nvml_snapshot(
     api: &NvmlApi,
+    temperature_only: bool,
 ) -> Result<GpuSnapshot, Box<dyn std::error::Error + Send + Sync>> {
     // Per-query init/shutdown: no persistent NVML session, GPU can enter RTD3.
     nvml_call(unsafe { (api.init_v2)() }, "nvmlInit_v2")?;
@@ -156,6 +157,13 @@ fn read_nvml_snapshot(
             unsafe { (api.device_get_temperature)(device, NVML_TEMPERATURE_GPU, &mut temperature) },
             "nvmlDeviceGetTemperature",
         )?;
+
+        if temperature_only {
+            return Ok(GpuSnapshot {
+                temp_c: Some(temperature.min(255) as u8),
+                ..GpuSnapshot::default()
+            });
+        }
 
         let mut clock_mhz = 0u32;
         nvml_call(

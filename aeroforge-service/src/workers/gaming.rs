@@ -71,8 +71,8 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
         let detection = match config.mode {
             Mode::Off => Some(false),
             Mode::On => Some(true),
-            // Closed dashboards in firmware-controlled modes already pause sampling.
-            Mode::Auto if !sample_hardware(&paths) => Some(false),
+            // Game detection only affects visible dashboard work.
+            Mode::Auto if !demand(&paths) => Some(false),
             Mode::Auto => game_running(&config.games),
         };
         active = detection.unwrap_or(active);
@@ -89,8 +89,8 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
         });
         }
         // Static modes need no periodic process scans or snapshot serialization.
-        if config.mode == Mode::Auto && !sample_hardware(&paths) {
-            if !super::wait_for_work(&paths, &stop, false) { break; }
+        if config.mode == Mode::Auto && !demand(&paths) {
+            if !super::wait_for_work(&stop, || demand(&paths)) { break; }
             continue;
         }
         let interval = if config.mode == Mode::Auto { 5 } else { 60 };
