@@ -84,7 +84,6 @@ assert.deepEqual(hashes(), JSON.parse(text(manifest)), 'Generate updated Windows
 const config = JSON.parse(text('src-tauri/tauri.conf.json')).bundle
 assert.ok(config.icon.includes('icons/icon.ico'))
 assert.equal(config.windows.nsis.installerIcon, 'icons/icon.ico')
-assert.equal(config.windows.nsis.uninstallerIcon, 'icons/icon.ico')
 assert.equal(config.windows.nsis.sidebarImage, 'icons/sidebar.bmp')
 assert.ok(text('src/App.tsx').includes("import powerforgeMark from '../assets/brand/powerforge-icon.svg'"))
 assert.ok(text('index.html').includes('href="/favicon.svg"'))

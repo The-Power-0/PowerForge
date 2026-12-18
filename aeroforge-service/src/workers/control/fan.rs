@@ -82,7 +82,7 @@ pub(super) fn targets_unchanged(
 ) -> bool {
     let age = applied.and_then(|last| unix_timestamp().checked_sub(last));
     if !matches!(age, Some(0..=4)) { return false; }
-    let Ok(sample) = paths.live_fresh("telemetry", Duration::from_secs(2)) else { return false };
+    let Ok(sample) = paths.live_fresh("curveTemps", Duration::from_secs(2)) else { return false };
     let temps = (get_u8(&sample, &["cpuTempAverageC", "cpuTempC"]), get_u8(&sample, &["gpuTempC"]));
     let (Some(c), Some(g)) = temps else { return false };
     if c == 0 || g == 0 || curves.cpu.is_empty() || curves.gpu.is_empty() { return false; }
@@ -567,10 +567,10 @@ struct CurrentTemperatures {
 }
 
 fn read_current_temperatures(paths: &ServicePaths) -> CurrentTemperatures {
-    let value = match paths.live_fresh("telemetry", std::time::Duration::from_secs(3)) {
+    let value = match paths.live_fresh("curveTemps", std::time::Duration::from_secs(3)) {
         Ok(value) => value,
         Err(_) => {
-            let sampled = super::acer_wmi::read_firmware_sensor_snapshot().ok();
+            let sampled = super::acer_wmi::read_sensors(false).ok();
             return CurrentTemperatures {
                 cpu_temp_c: sampled.as_ref().and_then(|s| s.cpu_temp_c).and_then(|t| u8::try_from(t).ok()).filter(|t| *t > 0),
                 gpu_temp_c: sampled.as_ref().and_then(|s| s.gpu_temp_c).and_then(|t| u8::try_from(t).ok()).filter(|t| *t > 0),
@@ -699,12 +699,12 @@ mod performance_tests {
         let now = unix_timestamp();
         let same = |timestamp| targets_unchanged(&paths, &curves, Some(70), Some(70), Some(timestamp));
         assert!(!same(now));
-        paths.publish("telemetry", &json!({"cpuTempC":60,"gpuTempC":60})).unwrap();
+        paths.publish("curveTemps", &json!({"cpuTempC":60,"gpuTempC":60})).unwrap();
         assert!(same(now));
         assert!(!same(now - 5));
         assert!(!same(now + 60));
         for (cpu, gpu) in [(61, 60), (60, 61), (0, 60), (60, 0)] {
-            paths.publish("telemetry", &json!({"cpuTempC":cpu,"gpuTempC":gpu})).unwrap();
+            paths.publish("curveTemps", &json!({"cpuTempC":cpu,"gpuTempC":gpu})).unwrap();
             assert!(!same(now));
         }
     }

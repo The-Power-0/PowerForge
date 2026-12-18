@@ -38,7 +38,7 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             BringWindowToTop, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-            GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, RegisterClassW,
+            FindWindowW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, RegisterClassW,
             SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, HWND_TOP, MSG,
             SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, WM_INPUT, WNDCLASSW, WS_OVERLAPPED,
         },
@@ -69,18 +69,38 @@ pub fn start(app_handle: tauri::AppHandle) {
 
 #[cfg(windows)]
 fn start_windows(app_handle: AppHandle) {
-    let (sender, receiver) = mpsc::channel::<()>();
-    if NITRO_KEY_SENDER.set(Mutex::new(sender)).is_err() {
-        return;
-    }
-
     let log_path = app_handle
         .path()
         .app_config_dir()
         .ok()
         .map(|path| path.join("nitro-key-listener.log"));
-    write_listener_log(&log_path, "starting Nitro key raw-input listener");
-    start_hotkey_helper(&log_path);
+    // The installed helper also activates an existing app. Only install
+    // an in-process keyboard listener if the helper fails to come up.
+    thread::spawn(move || {
+        if helper_ready() { return; }
+        if start_hotkey_helper(&log_path) {
+            for _ in 0..20 {
+                thread::sleep(std::time::Duration::from_millis(100));
+                if helper_ready() { return; }
+            }
+        }
+        start_fallback(app_handle, log_path);
+    });
+}
+
+#[cfg(windows)]
+fn helper_ready() -> bool {
+    let class = to_wide("PowerForgeNitroKeyHelperRawInputWindow");
+    let title = to_wide("PowerForge Nitro Key Helper");
+    let window = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+    !window.is_null()
+}
+
+#[cfg(windows)]
+fn start_fallback(app_handle: AppHandle, log_path: Option<PathBuf>) {
+    let (sender, receiver) = mpsc::channel::<()>();
+    if NITRO_KEY_SENDER.set(Mutex::new(sender)).is_err() { return; }
+    write_listener_log(&log_path, "starting fallback Nitro key listener");
 
     let event_log_path = log_path.clone();
     thread::spawn(move || {
@@ -103,12 +123,12 @@ fn start_windows(app_handle: AppHandle) {
 }
 
 #[cfg(windows)]
-fn start_hotkey_helper(log_path: &Option<PathBuf>) {
+fn start_hotkey_helper(log_path: &Option<PathBuf>) -> bool {
     let helper_path = match resolve_preferred_hotkey_helper_path() {
         Some(path) => path,
         None => {
             write_listener_log(log_path, "hotkey helper path could not be resolved");
-            return;
+            return false;
         }
     };
 
@@ -117,7 +137,7 @@ fn start_hotkey_helper(log_path: &Option<PathBuf>) {
             log_path,
             &format!("hotkey helper missing at {}", helper_path.display()),
         );
-        return;
+        return false;
     }
 
     ensure_hotkey_helper_startup(&helper_path, log_path);
@@ -127,12 +147,10 @@ fn start_hotkey_helper(log_path: &Option<PathBuf>) {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
     {
-        Ok(_) => write_listener_log(
-            log_path,
-            &format!("hotkey helper launch requested: {}", helper_path.display()),
-        ),
+        Ok(_) => true,
         Err(error) => {
-            write_listener_log(log_path, &format!("hotkey helper launch failed: {error}"))
+            write_listener_log(log_path, &format!("hotkey helper launch failed: {error}"));
+            false
         }
     }
 }

@@ -77,7 +77,7 @@ The [performance branch](https://github.com/The-Power-0/PowerForge/tree/powerfor
 
 - Clicking a preset immediately submits the first command. While a write is in flight the latest pending fan and power choices are retained. Only continuous CPU slider edits use a 120 ms delay. Response times include queuing, the service call and desktop settings persistence. Check RPM separately.
 - The desktop pauses dashboard polls on blur. In Auto and Max, monitoring workers park after the six-second demand window expires. Returning to the window requests fresh data. Custom curves keep temperature control running even when minimized.
-- Standard fan, sensor and power policy paths use native Windows APIs. Separate setup, charging, update and diagnostic operations may still use external tools.
+- Standard fan, sensor and power policy paths use native Windows APIs. Setup, smart charging, updates and diagnostics can still use external tools. Reopening the app within ten minutes reuses a matching successful charging result from the running service. Manual changes always go through to hardware.
 
 ## Features
 

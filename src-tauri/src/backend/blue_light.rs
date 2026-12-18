@@ -86,6 +86,9 @@ fn persist_gain_id(gain_id: u8) -> Result<(), DynError> {
     let object = root
         .as_object_mut()
         .ok_or_else(|| io::Error::other("Quick Access settings.json was not a JSON object."))?;
+    if object.get("BluelightShield").and_then(Value::as_u64) == Some(u64::from(gain_id)) {
+        return Ok(());
+    }
     object.insert("BluelightShield".into(), Value::from(gain_id));
 
     if let Some(parent) = path.parent() {

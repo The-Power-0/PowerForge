@@ -46,29 +46,20 @@ pub fn run() {
             let config_root = app.path().app_config_dir()?;
             let backend_state = BackendState::load(config_root)
                 .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-            let saved_blue_light_state = backend_state
-                .controls()
-                .personal_settings
-                .blue_light_filter_enabled;
-            let saved_smart_charge_state = backend_state
-                .controls()
-                .personal_settings
-                .smart_charging_enabled;
-            let saved_nvidia_telemetry_state = backend_state
-                .controls()
-                .personal_settings
-                .nvidia_telemetry_enabled;
+            let settings = backend_state.controls().personal_settings;
+            let saved_blue_light_state = settings.blue_light_filter_enabled;
+            let saved_smart_charge_state = settings.smart_charging_enabled;
+            let saved_nvidia_telemetry_state = settings.nvidia_telemetry_enabled;
             app.manage(backend_state);
             nitro_guard::check()?;
             nitro_key::start(app.handle().clone());
 
-            if let Err(error) = service_pipe::ensure_service_running() {
-                eprintln!("PowerForge service startup check failed: {error}");
-            }
+            // The first pipe command already performs bounded service recovery.
+            // A healthy startup does not need a separate sc.exe query.
             if let Err(error) = blue_light::sync_saved_state(saved_blue_light_state) {
                 eprintln!("PowerForge blue-light sync failed during startup: {error}");
             }
-            let smart_charge_sync = match service_pipe::apply_smart_charging(saved_smart_charge_state)
+            let smart_charge_sync = match service_pipe::apply_smart_charging(saved_smart_charge_state, true)
             {
                 Ok(_) => Ok(()),
                 Err(service_error) => tauri::async_runtime::block_on(smart_charge::sync_saved_state(

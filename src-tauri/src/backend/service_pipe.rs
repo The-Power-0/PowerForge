@@ -102,6 +102,7 @@ struct ApplyBootLogoRequest {
 #[serde(rename_all = "camelCase")]
 struct ApplySmartChargeRequest {
     enabled: bool,
+    restore_only: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -257,9 +258,10 @@ pub fn apply_boot_logo(
 
 pub fn apply_smart_charging(
     enabled: bool,
+    restore_only: bool,
 ) -> Result<AppliedSmartChargePayload, Box<dyn std::error::Error + Send + Sync>> {
     let payload = request(PipeRequest::ApplySmartCharging {
-        payload: ApplySmartChargeRequest { enabled },
+        payload: ApplySmartChargeRequest { enabled, restore_only },
     })?;
     Ok(serde_json::from_value::<AppliedSmartChargePayload>(
         payload,

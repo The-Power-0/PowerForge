@@ -37,11 +37,11 @@ const STATUS_GROUP: u8 = 8;
 
 static CACHED_DEVICE_PATH: Mutex<Option<String>> = Mutex::new(None);
 
-pub fn read_status_snapshot() -> AcerHidStatusSnapshot {
-    query_status_snapshot().unwrap_or_default()
+pub fn read_status_snapshot(dashboard: bool) -> AcerHidStatusSnapshot {
+    query_status_snapshot(dashboard).unwrap_or_default()
 }
 
-fn query_status_snapshot() -> Result<AcerHidStatusSnapshot, Box<dyn std::error::Error + Send + Sync>>
+fn query_status_snapshot(dashboard: bool) -> Result<AcerHidStatusSnapshot, Box<dyn std::error::Error + Send + Sync>>
 {
     let device_path = get_or_find_device_path()?;
     let handle = match open_hid_handle(&device_path, GENERIC_READ | GENERIC_WRITE) {
@@ -56,12 +56,15 @@ fn query_status_snapshot() -> Result<AcerHidStatusSnapshot, Box<dyn std::error::
         }
     };
 
-    let snapshot = AcerHidStatusSnapshot {
+    let mut snapshot = AcerHidStatusSnapshot {
         cpu_temp_c: query_selector(handle, 1).ok().and_then(to_u8),
-        cpu_fan_rpm: query_selector(handle, 2).ok(),
-        system_temp_c: query_selector(handle, 3).ok().and_then(to_u8),
-        gpu_fan_rpm: query_selector(handle, 6).ok(),
+        ..Default::default()
     };
+    if dashboard {
+        snapshot.cpu_fan_rpm = query_selector(handle, 2).ok();
+        snapshot.system_temp_c = query_selector(handle, 3).ok().and_then(to_u8);
+        snapshot.gpu_fan_rpm = query_selector(handle, 6).ok();
+    }
 
     unsafe {
         CloseHandle(handle);

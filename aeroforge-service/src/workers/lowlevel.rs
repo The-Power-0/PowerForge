@@ -37,10 +37,15 @@ fn run(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut sampler = LowLevelSampler::new();
 
+    // The default PawnIO provider supplies package power only. It supplies
+    // no temperatures for a background fan curve.
+    let can_read_temperatures = winring::winring_enabled();
+    let needed = || super::gaming::demand(&paths)
+        || (can_read_temperatures && super::gaming::custom(&paths));
     while !stop_flag.load(Ordering::SeqCst) {
-        if !super::gaming::sample_hardware(&paths) {
+        if !needed() {
             sampler.last_rapl_energy = None;
-            if !super::wait_for_work(&stop_flag, || super::gaming::sample_hardware(&paths)) { break; }
+            if !super::wait_for_work(&stop_flag, &needed) { break; }
         }
         let started = Instant::now();
         let result = sampler.sample(&paths);
@@ -201,7 +206,9 @@ impl LowLevelSampler {
 
         let tj_max_c = context.read_tj_max().ok().flatten();
         let package_temp_c = context.read_package_temp(tj_max_c).ok().flatten();
-        let rapl_readback = context.read_rapl_readback().ok().flatten();
+        let rapl_readback = if super::gaming::demand(paths) {
+            context.read_rapl_readback().ok().flatten()
+        } else { None };
 
         let mut core_temps = Vec::with_capacity(core_affinity_masks.len());
         for mask in core_affinity_masks.iter().copied() {

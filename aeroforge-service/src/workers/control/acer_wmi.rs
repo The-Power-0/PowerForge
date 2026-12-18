@@ -115,15 +115,19 @@ pub fn apply_fan_speed(
 
 pub fn read_firmware_sensor_snapshot(
 ) -> Result<AcerFirmwareSensorReadback, Box<dyn std::error::Error + Send + Sync>> {
+    read_sensors(true)
+}
+
+pub(crate) fn read_sensors(dashboard: bool) -> WmiResult<AcerFirmwareSensorReadback> {
     with_session(|session| {
         let signature = session.class.get_method_input_signature("GetGamingSysInfo")?;
         let read = |input| session.call(&signature, "GetGamingSysInfo", input)
             .ok().and_then(|v| v.output);
         let cpu_temp = read(0x0101);
         let gpu_temp = read(0x0A01);
-        let cpu_fan = read(0x0201);
-        let gpu_fan = read(0x0601);
-        let system_temp = read(0x0301);
+        let (cpu_fan, gpu_fan, system_temp) = if dashboard {
+            (read(0x0201), read(0x0601), read(0x0301))
+        } else { (None, None, None) };
         if [cpu_temp, gpu_temp, cpu_fan, gpu_fan, system_temp].iter().all(Option::is_none) {
             return Err("No Acer sensor values returned".into());
         }

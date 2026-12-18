@@ -142,8 +142,13 @@ pub fn apply_smart_charging(
     paths: &ServicePaths,
     request: ApplySmartChargeRequest,
 ) -> Result<AppliedSmartChargeSnapshot, Box<dyn std::error::Error + Send + Sync>> {
+    // Only reuse a recent successful startup sync. Explicit user changes
+    // always hit hardware, and a failed apply invalidates the previous result.
+    if let Some(applied) = recent_charge_restore(paths, &request) { return Ok(applied); }
+    paths.publish("smartChargeSync", &serde_json::Value::Null)?;
     match smart_charge::apply_smart_charging(paths, request) {
         Ok(applied) => {
+            paths.publish("smartChargeSync", &applied)?;
             let _ = write_log_line(
                 &paths.component_log("control-smart-charge"),
                 "INFO",
@@ -502,4 +507,32 @@ fn default_processor_state_for_profile(
             max_percent: 88,
         },
     }
+}
+
+fn recent_charge_restore(paths: &ServicePaths, request: &ApplySmartChargeRequest)
+    -> Option<AppliedSmartChargeSnapshot> {
+    if !request.restore_only { return None; }
+    let value = paths.live_fresh("smartChargeSync", std::time::Duration::from_secs(600)).ok()?;
+    let previous: AppliedSmartChargeSnapshot = serde_json::from_value(value).ok()?;
+    (previous.enabled == request.enabled).then_some(previous)
+}
+
+#[test]
+fn charge_restore_only_reuses_matching_successes() {
+    let paths = ServicePaths::test_store();
+    let mut request = ApplySmartChargeRequest { enabled: true, restore_only: true };
+    assert!(recent_charge_restore(&paths, &request).is_none());
+    let result = AppliedSmartChargeSnapshot {
+        enabled: true, health_status: 1, battery_healthy: 0, applied_at_unix: 5, detail: "ok".into(),
+    };
+    paths.publish("smartChargeSync", &result).unwrap();
+    assert!(recent_charge_restore(&paths, &request).is_some());
+    request.enabled = false;
+    assert!(recent_charge_restore(&paths, &request).is_none());
+    request.enabled = true;
+    request.restore_only = false;
+    assert!(recent_charge_restore(&paths, &request).is_none());
+    paths.publish("smartChargeSync", &serde_json::Value::Null).unwrap();
+    request.restore_only = true;
+    assert!(recent_charge_restore(&paths, &request).is_none());
 }

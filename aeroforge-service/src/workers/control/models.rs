@@ -119,6 +119,8 @@ pub struct ApplyBootLogoRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ApplySmartChargeRequest {
     pub enabled: bool,
+    #[serde(default)]
+    pub restore_only: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

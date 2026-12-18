@@ -321,26 +321,23 @@ function Find-DesiredStatus {
           getReturn = @($get.uReturn)
           result = $get
         })
+        $read = $reads[$reads.Count - 1]
+        $statuses = @($read.functionStatus)
+        if ($statuses.Count -ge 2 -and (([int]$read.functionList -band 2) -ne 0) -and $statuses[1] -eq $Requested) {
+          return [ordered]@{ ok = $true; health = $Requested; index = 1; read = $read }
+        }
+
+        for ($index = 0; $index -lt $statuses.Count; $index++) {
+          if ($statuses[$index] -eq $Requested) {
+            return [ordered]@{ ok = $true; health = $Requested; index = $index; read = $read }
+          }
+        }
       } catch {
         $reads.Add([ordered]@{
           batteryNo = $batteryNo
           functionQuery = $query
           error = $_.Exception.Message
         })
-      }
-    }
-  }
-
-  foreach ($read in $reads) {
-    if (-not $read.Contains('functionStatus')) { continue }
-    $statuses = @($read.functionStatus)
-    if ($statuses.Count -ge 2 -and (([int]$read.functionList -band 2) -ne 0) -and $statuses[1] -eq $Requested) {
-      return [ordered]@{ ok = $true; health = $Requested; index = 1; read = $read }
-    }
-
-    for ($index = 0; $index -lt $statuses.Count; $index++) {
-      if ($statuses[$index] -eq $Requested) {
-        return [ordered]@{ ok = $true; health = $Requested; index = $index; read = $read }
       }
     }
   }
@@ -380,18 +377,15 @@ function Find-DesiredFunctionData {
         reservedOut = @($get.uReservedOut)
         result = $get
       })
+      $read = $reads[$reads.Count - 1]
+      if ([int]$read.bacStatus -eq $Requested) {
+        return [ordered]@{ ok = $true; health = $Requested; read = $read }
+      }
     } catch {
       $reads.Add([ordered]@{
         functionMask = $mask
         error = $_.Exception.Message
       })
-    }
-  }
-
-  foreach ($read in $reads) {
-    if (-not $read.Contains('bacStatus')) { continue }
-    if ([int]$read.bacStatus -eq $Requested) {
-      return [ordered]@{ ok = $true; health = $Requested; read = $read }
     }
   }
 

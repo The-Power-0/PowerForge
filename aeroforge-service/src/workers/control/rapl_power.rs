@@ -27,7 +27,28 @@ fn apply_profile_package_limit_inner(
     profile_id: &PowerProfileId,
     custom_base_profile: Option<&CustomPowerBaseId>,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let context = lowlevel::load_msr_provider(paths)?;
+    // The IPC worker owns its provider. No cross-thread handles, no cached
+    // limits, and no retry of a potentially partially completed hardware write.
+    thread_local! {
+        static PROVIDER: std::cell::RefCell<Option<lowlevel::MsrProvider>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    PROVIDER.with(|slot| {
+        let mut provider = slot.borrow_mut();
+        if provider.is_none() {
+            *provider = Some(lowlevel::load_msr_provider(paths)?);
+        }
+        let result = apply_with_provider(provider.as_ref().unwrap(), profile_id, custom_base_profile);
+        if result.is_err() { *provider = None; }
+        result
+    })
+}
+
+fn apply_with_provider(
+    context: &lowlevel::MsrProvider,
+    profile_id: &PowerProfileId,
+    custom_base_profile: Option<&CustomPowerBaseId>,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let Some(readback) = context.read_rapl_readback()? else {
         return Ok("CPU RAPL readback unavailable; package power limits were not changed.".into());
     };

@@ -39,20 +39,30 @@ fn run(
 
 fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !gaming::sample_hardware(paths) { return Ok(()); }
-    let heartbeat = system::next_heartbeat();
-    let power = power::read_power_snapshot().unwrap_or_default();
-    let cpu_usage = if gaming::demand(paths) { cpu::read_cpu_usage_percent().unwrap_or(0) } else { 0 };
-    let cpu_clock_mhz = if gaming::demand(paths) { cpu::read_cpu_clock_mhz() } else { 0 };
-    let firmware = firmware::read_firmware_sensors();
-    let acer_hid_status = if firmware.cpu_temp_c.is_none() || firmware.cpu_fan_rpm.is_none()
-        || firmware.gpu_fan_rpm.is_none() || firmware.system_temp_c.is_none() {
-        acer_hid_status::read_status_snapshot()
+    let dashboard = gaming::demand(paths);
+    let firmware = firmware::read_firmware_sensors(dashboard);
+    let acer_hid_status = if firmware.cpu_temp_c.is_none() || (dashboard && (firmware.cpu_fan_rpm.is_none()
+        || firmware.gpu_fan_rpm.is_none() || firmware.system_temp_c.is_none())) {
+        acer_hid_status::read_status_snapshot(dashboard)
     } else { models::AcerHidStatusSnapshot::default() };
     let gpu = read_gpu_snapshot(paths);
-    let hardware_identity = hardware_identity::read_hardware_identity();
     let low_level = read_low_level_snapshot(paths).unwrap_or_default();
     let cpu_thermal = cpu::build_cpu_thermal_snapshot(&low_level, &firmware);
 
+    // Do not publish a partial background sample as full dashboard telemetry.
+    // In particular, a missing AC reading must not trigger a refresh-rate change.
+    if !dashboard {
+        return paths.publish("curveTemps", &serde_json::json!({
+            "cpuTempC": cpu_thermal.average_temp_c.or(acer_hid_status.cpu_temp_c),
+            "gpuTempC": gpu.temp_c.or(firmware.gpu_temp_c),
+        }));
+    }
+
+    let hardware_identity = hardware_identity::read_hardware_identity();
+    let heartbeat = system::next_heartbeat();
+    let power = power::read_power_snapshot().unwrap_or_default();
+    let cpu_usage = cpu::read_cpu_usage_percent().unwrap_or(0);
+    let cpu_clock_mhz = cpu::read_cpu_clock_mhz();
     let snapshot = TelemetrySnapshot {
         cpu_temp_c: cpu_thermal
             .average_temp_c
@@ -105,6 +115,9 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         heartbeat,
     };
 
+    paths.publish("curveTemps", &serde_json::json!({
+        "cpuTempC": snapshot.cpu_temp_c, "gpuTempC": snapshot.gpu_temp_c,
+    }))?;
     paths.publish("telemetry", &snapshot)?;
 
     Ok(())
