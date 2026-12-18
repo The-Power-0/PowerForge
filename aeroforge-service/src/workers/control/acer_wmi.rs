@@ -1,10 +1,6 @@
-use std::{
-    ffi::c_void,
-    os::windows::process::CommandExt,
-    process::Command,
-    ptr::null_mut,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::{cell::RefCell, ffi::c_void, ptr::null_mut};
+
+type WmiResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const S_OK: i32 = 0;
 const S_FALSE: i32 = 1;
@@ -28,7 +24,6 @@ const VT_UI4: u16 = 19;
 const VT_I8: u16 = 20;
 const VT_UI8: u16 = 21;
 const CIM_UINT32: i32 = 19;
-const CIM_UINT64: i32 = 21;
 const WBEM_E_NOT_FOUND: i32 = 0x8004_1002u32 as i32;
 
 const CLSID_WBEM_LOCATOR: Guid = Guid::new(
@@ -50,9 +45,6 @@ const ACER_GAMING_OBJECT_PATH: &str =
     "AcerGamingFunction.InstanceName=\"ACPI\\\\PNP0C14\\\\APGe_0\"";
 const GM_INPUT: &str = "gmInput";
 const GM_OUTPUT: &str = "gmOutput";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-static SYSINFO_CIM_FALLBACK: AtomicBool = AtomicBool::new(false);
-
 pub const GAMING_PROFILE_BALANCED: u64 = 0x0000_0001;
 pub const GAMING_PROFILE_PERFORMANCE: u64 = 0x0000_0004;
 pub const GAMING_PROFILE_TURBO: u64 = 0x0000_0005;
@@ -123,46 +115,29 @@ pub fn apply_fan_speed(
 
 pub fn read_firmware_sensor_snapshot(
 ) -> Result<AcerFirmwareSensorReadback, Box<dyn std::error::Error + Send + Sync>> {
-    if SYSINFO_CIM_FALLBACK.load(Ordering::Relaxed) {
-        return read_firmware_sensor_snapshot_cim(Vec::new());
-    }
-
-    let mut errors = Vec::new();
-    let supported_sensors = read_sysinfo_raw_com(0x0000, &mut errors);
-    let battery_status = read_sysinfo_raw_com(0x0002, &mut errors);
-    let cpu_temp = read_sysinfo_raw_com(0x0101, &mut errors);
-    let cpu_fan = read_sysinfo_raw_com(0x0201, &mut errors);
-    let system_temp = read_sysinfo_raw_com(0x0301, &mut errors);
-    let gpu_fan = read_sysinfo_raw_com(0x0601, &mut errors);
-    let gpu_temp = read_sysinfo_raw_com(0x0A01, &mut errors);
-
-    if [
-        supported_sensors,
-        battery_status,
-        cpu_temp,
-        cpu_fan,
-        system_temp,
-        gpu_fan,
-        gpu_temp,
-    ]
-    .iter()
-    .all(Option::is_none)
-    {
-        let fallback = read_firmware_sensor_snapshot_cim(errors);
-        if fallback.is_ok() {
-            SYSINFO_CIM_FALLBACK.store(true, Ordering::Relaxed);
+    with_session(|session| {
+        let signature = session.class.get_method_input_signature("GetGamingSysInfo")?;
+        let read = |input| session.call(&signature, "GetGamingSysInfo", input)
+            .ok().and_then(|v| v.output);
+        let cpu_temp = read(0x0101);
+        let gpu_temp = read(0x0A01);
+        let cpu_fan = read(0x0201);
+        let gpu_fan = read(0x0601);
+        let system_temp = read(0x0301);
+        if [cpu_temp, gpu_temp, cpu_fan, gpu_fan, system_temp].iter().all(Option::is_none) {
+            return Err("No Acer sensor values returned".into());
         }
-        return fallback;
-    }
-
-    Ok(AcerFirmwareSensorReadback {
-        supported_sensors: supported_sensors.map(|value| ((value >> 24) & 0xFFFF) as u16),
-        battery_status,
-        cpu_temp_c: decode_sysinfo_sensor(cpu_temp),
-        gpu_temp_c: decode_sysinfo_sensor(gpu_temp),
-        system_temp_c: decode_sysinfo_sensor(system_temp),
-        cpu_fan_rpm: decode_sysinfo_sensor(cpu_fan),
-        gpu_fan_rpm: decode_sysinfo_sensor(gpu_fan),
+        let supported_sensors = read(0x0000);
+        let battery_status = read(0x0002);
+        Ok(AcerFirmwareSensorReadback {
+            supported_sensors: supported_sensors.map(|value| ((value >> 24) & 0xFFFF) as u16),
+            battery_status,
+            cpu_temp_c: decode_sysinfo_sensor(cpu_temp),
+            gpu_temp_c: decode_sysinfo_sensor(gpu_temp),
+            system_temp_c: decode_sysinfo_sensor(system_temp),
+            cpu_fan_rpm: decode_sysinfo_sensor(cpu_fan),
+            gpu_fan_rpm: decode_sysinfo_sensor(gpu_fan),
+        })
     })
 }
 
@@ -202,6 +177,7 @@ impl ComApartment {
             return Err(format!("CoInitializeEx failed with 0x{:08X}", hr as u32).into());
         }
 
+        let apartment = Self { should_uninitialize: hr == S_OK || hr == S_FALSE };
         let security_hr = unsafe {
             CoInitializeSecurity(
                 null_mut(),
@@ -223,9 +199,7 @@ impl ComApartment {
             .into());
         }
 
-        Ok(Self {
-            should_uninitialize: hr == S_OK || hr == S_FALSE,
-        })
+        Ok(apartment)
     }
 }
 
@@ -243,233 +217,87 @@ fn invoke_acer_gaming_u64_method(
     method: &'static str,
     input: u64,
 ) -> Result<AcerWmiMethodResult, Box<dyn std::error::Error + Send + Sync>> {
-    match invoke_acer_gaming_u64_method_com(method, input) {
-        Ok(result) => Ok(result),
-        Err(com_error) => invoke_acer_gaming_u64_method_cim(method, input, com_error.to_string()),
-    }
-}
-
-fn invoke_acer_gaming_u64_method_com(
-    method: &'static str,
-    input: u64,
-) -> Result<AcerWmiMethodResult, Box<dyn std::error::Error + Send + Sync>> {
-    let _com = ComApartment::initialize()?;
-
-    let locator = WbemLocator::create()?;
-    let services = locator.connect(ACER_WMI_NAMESPACE)?;
-    let class_object = services.get_object(ACER_GAMING_CLASS)?;
-    let input_signature = class_object.get_method_input_signature(method)?;
-    let input_instance = input_signature.spawn_instance()?;
-    input_instance.put_u64(GM_INPUT, input)?;
-
-    let execution =
-        services.exec_method(ACER_GAMING_OBJECT_PATH, method, input_instance.as_ptr())?;
-    let output = execution
-        .output
-        .as_ref()
-        .map(|params| params.try_get_u64(GM_OUTPUT))
-        .transpose()?
-        .flatten();
-
-    Ok(AcerWmiMethodResult {
-        method,
-        input,
-        hresult: execution.hresult,
-        output,
+    with_session(|session| {
+        let signature = session.class.get_method_input_signature(method)?;
+        session.call(&signature, method, input)
     })
 }
 
-fn invoke_acer_gaming_u64_method_cim(
-    method: &'static str,
-    input: u64,
-    com_error: String,
-) -> Result<AcerWmiMethodResult, Box<dyn std::error::Error + Send + Sync>> {
-    let script = r#"
-$method = $env:POWERFORGE_CIM_METHOD
-$inputValue = [UInt64]$env:POWERFORGE_CIM_INPUT
-if ([string]::IsNullOrWhiteSpace($method)) { throw 'POWERFORGE_CIM_METHOD was not provided.' }
-$gaming = Get-CimInstance -Namespace root\wmi -ClassName AcerGamingFunction -ErrorAction Stop | Select-Object -First 1
-if (-not $gaming) { throw 'AcerGamingFunction instance was not found.' }
-if ($inputValue -le [UInt32]::MaxValue) {
-  $gmInput = [UInt32]$inputValue
-} else {
-  $gmInput = [UInt64]$inputValue
-}
-$result = Invoke-CimMethod -InputObject $gaming -MethodName $method -Arguments @{ gmInput = $gmInput } -ErrorAction Stop
-$gmOutput = $null
-if ($null -ne $result.gmOutput) {
-  $gmOutput = [UInt64]$result.gmOutput
-}
-[ordered]@{
-  gmOutput = $gmOutput
-} | ConvertTo-Json -Compress
-"#;
-
-    let output = Command::new("powershell")
-        .creation_flags(CREATE_NO_WINDOW)
-        .env("POWERFORGE_CIM_METHOD", method)
-        .env("POWERFORGE_CIM_INPUT", input.to_string())
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("PowerShell exited with status {}", output.status)
-        };
-        return Err(format!(
-            "{method} failed through native COM ({com_error}) and hidden CIM fallback ({detail})"
-        )
-        .into());
-    }
-
-    let parsed = serde_json::from_slice::<serde_json::Value>(&output.stdout)?;
-    Ok(AcerWmiMethodResult {
-        method,
-        input,
-        hresult: S_OK,
-        output: parsed.get("gmOutput").and_then(serde_json::Value::as_u64),
-    })
+// COM proxies stay on their creating worker. Drop the apartment last.
+struct Session {
+    class: WbemClassObject,
+    services: WbemServices,
+    path: String,
+    _apartment: ComApartment,
 }
 
-fn read_sysinfo_raw_com(input: u32, errors: &mut Vec<String>) -> Option<u64> {
-    match invoke_acer_gaming_u64_method_com("GetGamingSysInfo", u64::from(input)) {
-        Ok(result) => result.output,
-        Err(error) => {
-            errors.push(format!("0x{input:X}: {error}"));
-            None
+thread_local! {
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+fn with_session<T>(operation: impl FnOnce(&Session) -> WmiResult<T>) -> WmiResult<T> {
+    SESSION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(Session::open()?);
         }
-    }
-}
-
-fn read_firmware_sensor_snapshot_cim(
-    com_errors: Vec<String>,
-) -> Result<AcerFirmwareSensorReadback, Box<dyn std::error::Error + Send + Sync>> {
-    let script = r#"
-$gaming = Get-CimInstance -Namespace root\wmi -ClassName AcerGamingFunction -ErrorAction Stop | Select-Object -First 1
-if (-not $gaming) { throw 'AcerGamingFunction instance was not found.' }
-$values = [ordered]@{}
-$errors = @()
-foreach ($item in @(
-  @{ name = 'supportedSensors'; input = [uint32]0x0000 },
-  @{ name = 'batteryStatus'; input = [uint32]0x0002 },
-  @{ name = 'cpuTemp'; input = [uint32]0x0101 },
-  @{ name = 'cpuFan'; input = [uint32]0x0201 },
-  @{ name = 'systemTemp'; input = [uint32]0x0301 },
-  @{ name = 'gpuFan'; input = [uint32]0x0601 },
-  @{ name = 'gpuTemp'; input = [uint32]0x0A01 }
-)) {
-  try {
-    $read = Invoke-CimMethod -InputObject $gaming -MethodName GetGamingSysInfo -Arguments @{ gmInput = $item.input } -ErrorAction Stop
-    if ($null -ne $read.gmOutput) {
-      $values[$item.name] = [UInt64]$read.gmOutput
-    } else {
-      $values[$item.name] = $null
-    }
-  } catch {
-    $values[$item.name] = $null
-    $errors += ('0x{0:X}: {1}' -f [uint32]$item.input, $_.Exception.Message)
-  }
-}
-[ordered]@{
-  values = $values
-  errors = $errors
-} | ConvertTo-Json -Depth 4 -Compress
-"#;
-
-    let output = Command::new("powershell")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("PowerShell exited with status {}", output.status)
-        };
-        return Err(format!(
-            "AcerGamingFunction GetGamingSysInfo did not return any firmware sensor values through native COM ({}). Hidden CIM fallback failed: {detail}",
-            com_errors.join(" | ")
-        )
-        .into());
-    }
-
-    let parsed = serde_json::from_slice::<serde_json::Value>(&output.stdout)?;
-    let values = parsed
-        .get("values")
-        .and_then(serde_json::Value::as_object)
-        .ok_or("AcerGamingFunction CIM fallback did not return a values object.")?;
-    let raw = |name: &str| values.get(name).and_then(serde_json::Value::as_u64);
-
-    let supported_sensors = raw("supportedSensors");
-    let battery_status = raw("batteryStatus");
-    let cpu_temp = raw("cpuTemp");
-    let cpu_fan = raw("cpuFan");
-    let system_temp = raw("systemTemp");
-    let gpu_fan = raw("gpuFan");
-    let gpu_temp = raw("gpuTemp");
-
-    if [
-        supported_sensors,
-        battery_status,
-        cpu_temp,
-        cpu_fan,
-        system_temp,
-        gpu_fan,
-        gpu_temp,
-    ]
-    .iter()
-    .all(Option::is_none)
-    {
-        let cim_errors = parsed
-            .get("errors")
-            .and_then(serde_json::Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            })
-            .unwrap_or_default();
-        return Err(format!(
-            "AcerGamingFunction GetGamingSysInfo did not return any firmware sensor values through native COM ({}) or hidden CIM fallback ({cim_errors}).",
-            com_errors.join(" | ")
-        )
-        .into());
-    }
-
-    Ok(AcerFirmwareSensorReadback {
-        supported_sensors: supported_sensors.map(|value| ((value >> 24) & 0xFFFF) as u16),
-        battery_status,
-        cpu_temp_c: decode_sysinfo_sensor(cpu_temp),
-        gpu_temp_c: decode_sysinfo_sensor(gpu_temp),
-        system_temp_c: decode_sysinfo_sensor(system_temp),
-        cpu_fan_rpm: decode_sysinfo_sensor(cpu_fan),
-        gpu_fan_rpm: decode_sysinfo_sensor(gpu_fan),
+        let result = operation(slot.as_ref().unwrap());
+        if result.is_err() {
+            // Reconnect on the next request. Never replay a partially completed write.
+            *slot = None;
+        }
+        result
     })
+}
+
+impl Session {
+    fn open() -> WmiResult<Self> {
+        let apartment = ComApartment::initialize()?;
+        let services = WbemLocator::create()?.connect(ACER_WMI_NAMESPACE)?;
+        let class = services.get_object(ACER_GAMING_CLASS)?;
+        let path = services.instances(ACER_GAMING_CLASS, 1).ok()
+            .and_then(|rows| rows.first()?.text("__RELPATH"))
+            .filter(|path| path.starts_with("AcerGamingFunction."))
+            .unwrap_or_else(|| ACER_GAMING_OBJECT_PATH.to_owned());
+        Ok(Self { class, services, path, _apartment: apartment })
+    }
+
+    fn call(&self, signature: &WbemClassObject, method: &'static str, input: u64)
+        -> WmiResult<AcerWmiMethodResult> {
+        let params = signature.spawn_instance()?;
+        params.put_u64(GM_INPUT, input)?;
+        let execution = self.services.exec_method(&self.path, method, params.as_ptr())?;
+        let output = execution.output.as_ref()
+            .map(|v| v.try_get_u64(GM_OUTPUT)).transpose()?.flatten();
+        Ok(AcerWmiMethodResult { method, input, hresult: execution.hresult, output })
+    }
+}
+
+pub(crate) fn battery_support() -> WmiResult<(bool, bool)> {
+    let _apartment = ComApartment::initialize()?;
+    let services = WbemLocator::create()?.connect(ACER_WMI_NAMESPACE)?;
+    let class = services.get_object("BatteryControl").is_ok();
+    let instance = !services.instances("BatteryControl", 1)?.is_empty();
+    Ok((class, instance))
+}
+
+pub(crate) fn thermal_zone() -> WmiResult<Option<u8>> {
+    let _apartment = ComApartment::initialize()?;
+    let services = WbemLocator::create()?.connect(ACER_WMI_NAMESPACE)?;
+    let rows = services.instances("MSAcpi_ThermalZoneTemperature", 1)?;
+    let Some(row) = rows.first() else { return Ok(None) };
+    Ok(row.try_get_u64("CurrentTemperature")?.and_then(|raw| {
+        let celsius = (raw as f64 / 10.0 - 273.15).round();
+        (1.0..=125.0).contains(&celsius).then_some(celsius as u8)
+    }))
+}
+
+pub(crate) fn hardware_names(class: &str, fields: &[&str]) -> WmiResult<Vec<Vec<String>>> {
+    let _apartment = ComApartment::initialize()?;
+    let services = WbemLocator::create()?.connect(r"ROOT\CIMV2")?;
+    let rows = services.instances(class, 16)?;
+    Ok(rows.iter().map(|row| fields.iter()
+        .map(|field| row.text(field).unwrap_or_default()).collect()).collect())
 }
 
 fn decode_sysinfo_sensor(value: Option<u64>) -> Option<u16> {
@@ -546,6 +374,7 @@ impl WbemLocator {
             return Err("IWbemLocator::ConnectServer returned null services.".into());
         }
 
+        let owned = WbemServices(services);
         let proxy_hr = unsafe {
             CoSetProxyBlanket(
                 services as *mut c_void,
@@ -560,7 +389,7 @@ impl WbemLocator {
         };
         hresult(proxy_hr, "CoSetProxyBlanket(IWbemServices)")?;
 
-        Ok(WbemServices(services))
+        Ok(owned)
     }
 }
 
@@ -574,7 +403,46 @@ impl Drop for WbemLocator {
 
 struct WbemServices(*mut IWbemServices);
 
+#[repr(C)]
+struct Enumerator { vtable: *const EnumeratorVtbl }
+
+#[repr(C)]
+struct EnumeratorVtbl {
+    unknown: [usize; 2],
+    release: unsafe extern "system" fn(*mut Enumerator) -> u32,
+    reset: usize,
+    next: unsafe extern "system" fn(*mut Enumerator, i32, u32, *mut *mut IWbemClassObject, *mut u32) -> i32,
+}
+
+struct Rows(*mut Enumerator);
+impl Drop for Rows {
+    fn drop(&mut self) {
+        unsafe { ((*(*self.0).vtable).release)(self.0); }
+    }
+}
+
 impl WbemServices {
+    fn instances(&self, class: &str, limit: usize) -> WmiResult<Vec<WbemClassObject>> {
+        let name = BStr::new(class)?;
+        let mut raw = null_mut();
+        // WBEM_FLAG_RETURN_IMMEDIATELY | WBEM_FLAG_FORWARD_ONLY
+        let hr = unsafe { ((*(*self.0).vtable).create_instance_enum)(
+            self.0, name.as_ptr(), 0x30, null_mut(), &mut raw) };
+        hresult(hr, "CreateInstanceEnum")?;
+        if raw.is_null() { return Err("WMI returned no enumerator".into()); }
+        let rows = Rows(raw);
+        let mut out = Vec::new();
+        for _ in 0..limit {
+            let mut row = null_mut();
+            let mut count = 0;
+            let hr = unsafe { ((*(*rows.0).vtable).next)(rows.0, 750, 1, &mut row, &mut count) };
+            hresult(hr, "IEnumWbemClassObject::Next")?;
+            if count == 0 || row.is_null() { break; }
+            out.push(WbemClassObject(row));
+        }
+        Ok(out)
+    }
+
     fn get_object(
         &self,
         object_path: &str,
@@ -679,63 +547,30 @@ impl WbemClassObject {
         Ok(WbemClassObject(instance))
     }
 
-    fn put_u64(
-        &self,
-        name: &str,
-        value: u64,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn text(&self, name: &str) -> Option<String> {
+        let key = BStr::new(name).ok()?;
+        let mut variant = Variant::empty();
+        let hr = unsafe { ((*(*self.0).vtable).get)(self.0, key.as_ptr(), 0,
+            &mut variant, null_mut(), null_mut()) };
+        let result = (hresult_ok(hr) && variant.vt == VT_BSTR)
+            .then(|| unsafe { bstr_to_string(variant.data.bstr_val) });
+        unsafe { VariantClear(&mut variant); }
+        result
+    }
+
+    fn put_u64(&self, name: &str, value: u64) -> WmiResult<()> {
         let name = BStr::new(name)?;
-        if let Ok(value32) = u32::try_from(value) {
-            let mut variant = Variant::u32(value32);
-            let hr = unsafe {
-                ((*(*self.0).vtable).put)(
-                    self.0,
-                    name.as_ptr(),
-                    0,
-                    variant.as_mut_ptr(),
-                    CIM_UINT32,
-                )
-            };
-            unsafe {
-                VariantClear(variant.as_mut_ptr());
-            }
-            if hresult_ok(hr) {
-                return Ok(());
-            }
-
-            let mut fallback = Variant::wmi_u64(value)?;
-            let fallback_hr = unsafe {
-                ((*(*self.0).vtable).put)(
-                    self.0,
-                    name.as_ptr(),
-                    0,
-                    fallback.as_mut_ptr(),
-                    CIM_UINT64,
-                )
-            };
-            unsafe {
-                VariantClear(fallback.as_mut_ptr());
-            }
-            if hresult_ok(fallback_hr) {
-                return Ok(());
-            }
-
-            return Err(format!(
-                "IWbemClassObject::Put(gmInput) failed with UInt32 0x{:08X} and UInt64 fallback 0x{:08X}",
-                hr as u32, fallback_hr as u32
-            )
-            .into());
-        }
-
-        let mut variant = Variant::wmi_u64(value)?;
-        let hr = unsafe {
-            ((*(*self.0).vtable).put)(self.0, name.as_ptr(), 0, variant.as_mut_ptr(), CIM_UINT64)
+        // Put on an existing instance requires Type=0. WMI stores uint32
+        // as VT_I4 (preserving all bits) and uint64 as a decimal BSTR.
+        let put = |mut variant: Variant| unsafe {
+            let hr = ((*(*self.0).vtable).put)(self.0, name.as_ptr(), 0, &mut variant, 0);
+            VariantClear(&mut variant);
+            hr
         };
-        unsafe {
-            VariantClear(variant.as_mut_ptr());
+        if let Ok(v) = u32::try_from(value) {
+            if hresult_ok(put(Variant::u32(v))) { return Ok(()); }
         }
-        hresult(hr, "IWbemClassObject::Put(gmInput)")?;
-        Ok(())
+        hresult(put(Variant::wmi_u64(value)?), "IWbemClassObject::Put(gmInput)")
     }
 
     fn try_get_u64(
@@ -761,7 +596,9 @@ impl WbemClassObject {
         }
 
         hresult(hr, "IWbemClassObject::Get(gmOutput)")?;
-        let parsed = variant.to_u64();
+        let parsed = if cim_type == CIM_UINT32 && variant.vt == VT_I4 {
+            Ok(Some(unsafe { variant.data.ul_val } as u64))
+        } else { variant.to_u64() };
         unsafe {
             VariantClear(variant.as_mut_ptr());
         }
@@ -848,7 +685,7 @@ impl Variant {
 
     fn u32(value: u32) -> Self {
         Self {
-            vt: VT_UI4,
+            vt: VT_I4,
             reserved1: 0,
             reserved2: 0,
             reserved3: 0,
@@ -891,6 +728,8 @@ impl Variant {
 
 #[repr(C)]
 union VariantData {
+    // VARIANT includes a two-pointer BRECORD member on Win64.
+    record: [*mut c_void; 2],
     bstr_val: *mut u16,
     ull_val: u64,
     ll_val: i64,
@@ -971,7 +810,9 @@ struct IWbemServicesVtbl {
     put_instance_async: usize,
     delete_instance: usize,
     delete_instance_async: usize,
-    create_instance_enum: usize,
+    create_instance_enum: unsafe extern "system" fn(
+        *mut IWbemServices, *mut u16, i32, *mut c_void, *mut *mut Enumerator,
+    ) -> i32,
     create_instance_enum_async: usize,
     exec_query: usize,
     exec_query_async: usize,
@@ -1092,5 +933,29 @@ mod tests {
         assert_eq!(decode_gm_output_byte(0x00), 0x00);
         assert_eq!(decode_gm_output_byte(0x01), 0x01);
         assert_eq!(decode_gm_output_byte(0x64), 0x64);
+    }
+}
+
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    fn windows_abi_layout() {
+        use std::mem::{size_of, offset_of};
+        let ptr = size_of::<usize>();
+        assert_eq!(size_of::<Variant>(), 8 + 2 * ptr);
+        assert_eq!(offset_of!(IWbemServicesVtbl, create_instance_enum), 18 * ptr);
+        assert_eq!(offset_of!(IWbemServicesVtbl, exec_method), 24 * ptr);
+        assert_eq!(offset_of!(EnumeratorVtbl, next), 4 * ptr);
+        assert_eq!(offset_of!(IWbemClassObjectVtbl, get_method), 19 * ptr);
+        assert_eq!(Variant::u32(u32::MAX).vt, VT_I4);
+    }
+
+    #[test]
+    fn native_wmi_can_read_processor_name() {
+        let rows = hardware_names("Win32_Processor", &["Name"]).unwrap();
+        assert!(rows.iter().any(|row| !row[0].is_empty()));
     }
 }
