@@ -93,6 +93,21 @@ impl ServicePaths {
         }).unwrap_or(false)
     }
 
+    // Renew and check expiry atomically. An ordinary dashboard refresh should
+    // neither allocate a new snapshot nor wake every service thread.
+    pub fn renew_demand(&self, interval: std::time::Duration) -> bool {
+        let Ok(mut state) = self.live.write() else { return false };
+        let now = Instant::now();
+        if let Some((at, _)) = state.get_mut("telemetryDemand") {
+            let expired = now.duration_since(*at) >= interval;
+            *at = now;
+            expired
+        } else {
+            state.insert("telemetryDemand".into(), (now, serde_json::Value::Bool(true)));
+            true
+        }
+    }
+
     pub fn recent(&self, name: &str, age: std::time::Duration) -> bool {
         self.live.read().is_ok_and(|state| state.get(name).is_some_and(|(at, _)| at.elapsed() < age))
     }

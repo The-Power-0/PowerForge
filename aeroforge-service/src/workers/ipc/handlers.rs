@@ -9,8 +9,7 @@ pub fn process_request(
     pipe_path: &str,
 ) -> PipeResponse {
     if matches!(&request, PipeRequest::GetPollSnapshot | PipeRequest::GetTelemetrySnapshot
-        | PipeRequest::GetDiagnostics) {
-        let _ = paths.publish("telemetryDemand", &true);
+        | PipeRequest::GetDiagnostics) && paths.renew_demand(crate::workers::gaming::DASHBOARD_LEASE) {
         crate::workers::notify_workers();
     }
     match request {

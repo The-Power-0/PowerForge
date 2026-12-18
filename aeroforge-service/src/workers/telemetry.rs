@@ -144,8 +144,8 @@ fn gpu_tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send
     let enabled = nvidia_telemetry_enabled(paths);
     // Never let an optional driver call stall firmware temperatures or fan refresh.
     let custom = gaming::custom(paths);
-    let allowed = custom || (!gaming::active(paths) &&
-        power::read_power_snapshot().is_ok_and(|p| p.ac_plugged_in));
+    let allowed = enabled && (custom || (!gaming::active(paths) &&
+        power::read_power_snapshot().is_ok_and(|p| p.ac_plugged_in)));
     let snapshot = if enabled && allowed && !paths.recent("gpuFailed", std::time::Duration::from_secs(30)) {
         gpu::read_gpu_snapshot(!gaming::demand(paths)).unwrap_or_else(|_| {
             let _ = paths.publish("gpuFailed", &true);

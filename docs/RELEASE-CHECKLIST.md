@@ -1,6 +1,13 @@
-# PowerForge v0.1.0-alpha.1 release checklist
+# PowerForge Windows release checklist
 
-This checklist is for the first Windows installer. A green compile is not a pass for installation, thermal behavior, migration, or CS2 performance.
+Use this checklist for each Windows installer. A green compile is not a pass for installation, thermal behavior, migration, or CS2 performance.
+
+## Next build
+
+- Use the validated PowerForge development revision. The initial installer workflow pins the original alpha and must stay separate from new versions.
+- Set a unique release version across the manifests and lockfiles before tagging. Preserve the published alpha and its checksum.
+- Run `node scripts/brand.mjs` and `node --test tests/profile-queue.mjs`. Both the npm and direct Tauri builds check the reviewed Thermal Guardian source artwork and packaged icons.
+- Check the Nitro N shield on the installer, setup sidebar, shortcut, taskbar, window header and GPU panel on a clean Windows profile. Record the SHA-256 of the installer under test.
 
 ## Before making any installer available
 - Record upstream permission for distributing the modified work, and review the licenses of packaged dependencies. Preserve their notices and any applicable source obligations.

@@ -6,7 +6,7 @@
 
 **Precision cooling and responsive hardware control for Windows gaming laptops — engineered to stay out of your game's way.**
 
-[![Release status](https://img.shields.io/badge/Status-Alpha%20Candidate-DC1734?style=for-the-badge)](#release-status)
+[![Release status](https://img.shields.io/badge/Status-Alpha-DC1734?style=for-the-badge)](#release-status)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![Gaming Mode](https://img.shields.io/badge/Feature-Gaming%20Mode-009DDA?style=for-the-badge)](#gaming-mode)
 [![Builds](https://img.shields.io/badge/Build-GitHub%20Actions-506B84?style=for-the-badge&logo=github&logoColor=white)](https://github.com/The-Power-0/PowerForge/actions)
@@ -34,15 +34,15 @@ PowerForge is a **Windows laptop cooling and hardware-management utility** being
 
 ## Release status
 
-**PowerForge 0.1.0-alpha.1 — development candidate.**
+**[PowerForge v0.1.0-alpha.1](https://github.com/The-Power-0/PowerForge/releases/tag/v0.1.0-alpha.1) is the initial Windows alpha.**
 
-The Windows validation and x64 NSIS installer build completed successfully for the alpha candidate. The build workflow attached the installer and SHA-256 checksums to an **unpublished draft** at the time of the verified run. This establishes successful compilation and packaging, not installation, physical fan operation, thermal safety, or gaming-performance results.
+The initial release has an unsigned x64 installer and SHA-256 checksums. The profile switching, idle monitoring and Thermal Guardian updates described below are under development for the next build. Physical fan response, thermal behavior and CS2 frame times still need validation on the target laptop.
 
 | Item | Status |
 | --- | --- |
 | Application source | PowerForge alpha development branch |
 | Windows CI and regression checks | [Passed for the alpha candidate](https://github.com/The-Power-0/PowerForge/actions/runs/50174962219) |
-| NSIS x64 setup | [Built and attached to a draft](https://github.com/The-Power-0/PowerForge/actions/runs/50174962299) |
+| NSIS x64 setup | [Initial alpha build](https://github.com/The-Power-0/PowerForge/actions/runs/50174962299) |
 | Physical laptop validation | Pending |
 | Installer migration / rollback validation | Pending |
 | Measured FPS, frame-time and Defender overhead | Pending |
@@ -65,7 +65,7 @@ The initial candidate is pinned to [`5ec0f4c`](https://github.com/The-Power-0/Po
 - `PowerForge-v0.1.0-alpha.1-windows-x64-setup.exe`
 - `SHA256SUMS.txt`
 
-The draft is not a public download link. The repository's default branch is not yet a merged PowerForge application release.
+The initial packaging workflow is pinned to the original alpha. Build future installers from a validated development revision that includes the new release artwork.
 
 </details>
 
@@ -278,6 +278,7 @@ Compile and validate the development candidate:
 ```powershell
 npm.cmd run build
 npm.cmd run lint
+node --test tests/profile-queue.mjs
 cargo test --locked --manifest-path aeroforge-service/Cargo.toml
 cargo check --locked --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --locked --manifest-path tests/snapshot-store/Cargo.toml

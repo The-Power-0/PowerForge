@@ -88,13 +88,16 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
             interval_seconds: 5, timestamp_unix: unix_timestamp(),
         });
         }
-        // Static modes need no periodic process scans or snapshot serialization.
-        if config.mode == Mode::Auto && !demand(&paths) {
+        // Static settings change only on service restart.
+        if config.mode != Mode::Auto {
+            super::wait_for_work(&stop, || false);
+            break;
+        }
+        if !demand(&paths) {
             if !super::wait_for_work(&stop, || demand(&paths)) { break; }
             continue;
         }
-        let interval = if config.mode == Mode::Auto { 5 } else { 60 };
-        sleep_until_next_tick(Duration::from_secs(interval), &stop);
+        sleep_until_next_tick(Duration::from_secs(5), &stop);
     }
     Ok(())
 }
@@ -107,8 +110,10 @@ pub fn active(paths: &ServicePaths) -> bool {
     paths.flag("gaming", "active", |v| v.as_bool() == Some(true))
 }
 
+pub const DASHBOARD_LEASE: Duration = Duration::from_secs(6);
+
 pub fn demand(paths: &ServicePaths) -> bool {
-    paths.recent("telemetryDemand", Duration::from_secs(6))
+    paths.recent("telemetryDemand", DASHBOARD_LEASE)
 }
 
 pub fn sample_hardware(paths: &ServicePaths) -> bool {
@@ -144,6 +149,15 @@ mod tests {
         paths.publish("telemetryDemand", &true).unwrap();
         assert!(sample_hardware(&paths));
         assert!(!paths.recent("telemetryDemand", Duration::ZERO));
+    }
+
+    #[test]
+    fn continuous_polling_needs_only_one_wakeup() {
+        let paths = ServicePaths::test_store();
+        assert!(paths.renew_demand(DASHBOARD_LEASE));
+        for _ in 0..1000 { assert!(!paths.renew_demand(DASHBOARD_LEASE)); }
+        assert!(demand(&paths));
+        assert!(paths.renew_demand(Duration::ZERO));
     }
 
     #[test]

@@ -13,6 +13,11 @@ if (-not (Test-Path -LiteralPath $viteCli)) {
   throw "Vite CLI not found at $viteCli"
 }
 
+& $nodePath (Join-Path $projectRoot 'scripts/brand.mjs')
+if ($LASTEXITCODE -ne 0) {
+  throw 'Thermal Guardian release artwork verification failed.'
+}
+
 & $nodePath $tscCli -b
 if ($LASTEXITCODE -ne 0) {
   throw 'TypeScript build failed.'
