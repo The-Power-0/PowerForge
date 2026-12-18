@@ -1,183 +1,321 @@
-# AeroForge Control
+<div align="center">
 
-## Bug Reports And Feedback
+<img src="assets/brand/powerforge-banner.svg" alt="PowerForge Thermal Guardian — metallic shield, blue and red cooling fan, and angular Nitro N" width="640" />
 
-If AeroForge breaks, behaves oddly, or you want to report a bug or leave feedback, go here first:
+# PowerForge
 
-[https://discord.gg/EuWpmkjQY8](https://discord.gg/EuWpmkjQY8)
+**Precision cooling and responsive hardware control for Windows gaming laptops — engineered to stay out of your game's way.**
 
-Premium-feeling frontend prototype for a laptop fan control and battery or power management application. The project now includes a Tauri desktop shell around the React UI and a Windows service for hardware-facing control paths.
+[![Release status](https://img.shields.io/badge/Status-Alpha%20Candidate-DC1734?style=for-the-badge)](#release-status)
+[![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
+[![Gaming Mode](https://img.shields.io/badge/Feature-Gaming%20Mode-009DDA?style=for-the-badge)](#gaming-mode)
+[![Builds](https://img.shields.io/badge/Build-GitHub%20Actions-506B84?style=for-the-badge&logo=github&logoColor=white)](https://github.com/The-Power-0/PowerForge/actions)
 
-## Included UI flows
+*An independent development fork of [AeroForge](https://github.com/Faxcon/aeroforge-nitrosense-alternative-testing) by Noah and contributors, maintained by The Power. Not affiliated with Acer or NVIDIA.*
 
-- Custom fan curves with draggable CPU and GPU thermal nodes
-- Power profile switching
-- Fan profile switching
-- Smart charging toggle with an 80% charge cap preview
-- Boot splash image swapping with preset art and custom upload preview
+[Status](#release-status) · [Features](#features) · [Cooling](#fan-control) · [Gaming Mode](#gaming-mode) · [Compatibility](#compatibility) · [Setup](#installation--migration) · [Development](#development)
 
-## Tech stack
+</div>
 
-- React 19
-- TypeScript
-- Vite
-- Tauri 2
+---
 
-## Run locally
+## Start here
+
+PowerForge is a **Windows laptop cooling and hardware-management utility** being developed for Acer Nitro systems. It builds on AeroForge's desktop interface and hardware-facing service, with a focus on lower background activity, faster control feedback and fewer unnecessary disk writes.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Check whether a PowerForge installer is available | [Release status](#release-status) and [GitHub Releases](https://github.com/The-Power-0/PowerForge/releases). |
+| Understand what changes from AeroForge | [Features](#features) and [architecture](#architecture--performance). |
+| Control cooling with automatic, maximum or custom fan curves | [Fan control](#fan-control). |
+| Reduce nonessential monitoring while gaming | [Gaming Mode](#gaming-mode). |
+| Check your laptop or plan a migration | [Compatibility](#compatibility) and [installation & migration](#installation--migration). |
+| Build or diagnose the alpha | [Development](#development) and [diagnostics](#diagnostics--support). |
+
+## Release status
+
+**PowerForge 0.1.0-alpha.1 — development candidate.**
+
+The Windows validation and x64 NSIS installer build completed successfully for the alpha candidate. The build workflow attached the installer and SHA-256 checksums to an **unpublished draft** at the time of the verified run. This establishes successful compilation and packaging, not installation, physical fan operation, thermal safety, or gaming-performance results.
+
+| Item | Status |
+| --- | --- |
+| Application source | PowerForge alpha development branch |
+| Windows CI and regression checks | [Passed for the alpha candidate](https://github.com/The-Power-0/PowerForge/actions/runs/50174962219) |
+| NSIS x64 setup | [Built and attached to a draft](https://github.com/The-Power-0/PowerForge/actions/runs/50174962299) |
+| Physical laptop validation | Pending |
+| Installer migration / rollback validation | Pending |
+| Measured FPS, frame-time and Defender overhead | Pending |
+| Upstream redistribution permission / project license | Not established |
+
+See [GitHub Releases](https://github.com/The-Power-0/PowerForge/releases) for any public artifacts. This README does not advertise the alpha as a stable or production-ready installer.
+
+<details>
+<summary><strong>Repository layout and candidate version</strong></summary>
+
+| Branch | Purpose |
+| --- | --- |
+| [`main`](https://github.com/The-Power-0/PowerForge/tree/main) | Repository landing page and inherited AeroForge baseline (with PowerForge documentation and branding). |
+| [`powerforge/development`](https://github.com/The-Power-0/PowerForge/tree/powerforge/development) | Rebranded PowerForge alpha code and development documentation. |
+| [`powerforge/installer-build`](https://github.com/The-Power-0/PowerForge/tree/powerforge/installer-build) | Packaging workflow for the pinned initial candidate; not a general development branch. |
+| [`powerforge/initial-release`](https://github.com/The-Power-0/PowerForge/tree/powerforge/initial-release) | Earlier preparation checkpoint. |
+
+The initial candidate is pinned to [`5ec0f4c`](https://github.com/The-Power-0/PowerForge/commit/5ec0f4c07f943baf2259505274e64e29a031e411). The manifest version is `0.1.0-alpha.1`. Its release packaging workflow expects:
+
+- `PowerForge-v0.1.0-alpha.1-windows-x64-setup.exe`
+- `SHA256SUMS.txt`
+
+The draft is not a public download link. The repository's default branch is not yet a merged PowerForge application release.
+
+</details>
+
+## Features
+
+| | |
+| --- | --- |
+| **Fan profiles** | Auto, Max and Custom cooling through supported Acer firmware interfaces. |
+| **Dual custom curves** | CPU and GPU temperature/speed curves, retained from the AeroForge control model. |
+| **Power profiles** | Inherited firmware and Windows power-policy controls where hardware supports them. |
+| **Responsive commands** | The ordinary auto/max path removes redundant optional GPU queries and the fixed half-second waiting period. |
+| **Lightweight telemetry** | Live service snapshots travel through a local named pipe rather than continuously rewriting telemetry JSON files. |
+| **Gaming Mode** | Optional reduced nonessential monitoring for Auto and Max cooling presets, while preserving Custom curve cadence. |
+| **GPU-aware sampling** | Dedicated NVIDIA telemetry is gated by active GPU use, with optional power telemetry disabled by default. |
+| **Persistent configuration** | Durable settings are saved only when configuration changes; transient state stays in memory. |
+| **Diagnostics** | On-demand service snapshots, IPC timing, benchmark tooling and bounded diagnostic logging. |
+| **Independent Windows identity** | PowerForge service, executable, application ID and data paths on the alpha branch. |
+
+The inherited charging cap and boot-image screens are not evidence that all displayed hardware settings are implemented on every laptop. EFI boot-logo writes are blocked on the interactive service pipe in the PowerForge checkpoint. Treat unsupported or unavailable controls as such.
+
+## Fan control
+
+PowerForge retains the purpose of AeroForge's hardware controller while reworking how fan requests, status and background work are handled.
+
+| Mode | Behavior |
+| --- | --- |
+| **Auto** | Uses the supported firmware's automatic fan behavior. |
+| **Max** | Requests maximum cooling through the supported firmware path. |
+| **Custom** | Calculates CPU and GPU fan targets from independent temperature curves and periodically reapplies them. |
+
+Service acceptance, the requested mode, and measured physical fan RPM are separate concepts. A successful command response alone does **not** prove the fans changed speed. Check live temperatures and RPM when validating controls.
+
+<details>
+<summary><strong>Fan response, sensor handling and startup</strong></summary>
+
+- The service's direct Acer control path uses the inherited `AcerGamingFunction` interface on supported hardware; it does not require NitroSense's proprietary local socket for fan writes.
+- PowerForge removes unnecessary NVIDIA power readbacks and a fixed delay from ordinary auto/max fan changes.
+- Newer UI control actions invalidate older results so a delayed poll cannot overwrite a more recent requested state.
+- Startup attempts fan restoration before restoring power settings, using bounded retries and separately timed GPU work.
+- Delayed automatic startup remains the documented default until cold-boot tests establish the behavior of immediate startup.
+- The development checkpoint uses a conservative maximum-cooling fallback when a custom curve loses its temperature input. That path needs physical validation.
+- Custom fan curves retain their existing temperature and control sampling cadence in Gaming Mode.
+
+Never disable firmware thermal safeguards. Validate Auto, Max, Custom, cold boots, sleep/resume, and sensor-failure recovery on the exact laptop before relying on the service.
+
+</details>
+
+## Gaming Mode
+
+**Reduce nonessential background monitoring without modifying the game or relaxing cooling control.**
+
+Gaming Mode is optional and disabled by default in the alpha. In supported Auto and Max fan modes, it increases the interval between nonessential telemetry refreshes while keeping Custom fan control unchanged.
+
+| Monitoring | Gaming Mode active in Auto / Max |
+| --- | --- |
+| General telemetry | 1 second |
+| Low-level telemetry | 3 seconds |
+| Active NVIDIA refresh | 3 seconds |
+| Auto mode game detection | Read-only executable-name check every 5 seconds |
+| Custom fan-control cadence | Unchanged |
+
+<details>
+<summary><strong>Configuration in the development candidate</strong></summary>
+
+The service reads an administrator-owned configuration file at startup:
+
+```text
+%ProgramData%\PowerForge\Service\state\gaming-mode.json
+```
+
+Example for automatic activation with Counter-Strike 2:
+
+```json
+{
+  "mode": "auto",
+  "games": ["cs2.exe"]
+}
+```
+
+Valid modes are `auto`, `on` and `off`. The default is `off`. This is an early configuration mechanism, not a completed Gaming Mode settings UI. Keep the service state directory administrator-controlled.
+
+PowerForge does not inject code into games, change game files, disable Defender, or add antivirus exclusions as part of Gaming Mode. No FPS uplift, latency reduction, or frame-time improvement is claimed until repeatable matched benchmarks are available.
+
+</details>
+
+## Architecture & performance
+
+<div align="center">
+
+**POWERFORGE DESKTOP UI** ↔ **LOCAL NAMED PIPE** ↔ **POWERFORGE SERVICE** ↔ **SUPPORTED HARDWARE INTERFACES**
+
+</div>
+
+PowerForge separates interactive UI work from hardware control. The development branch replaces the inherited repeated telemetry snapshot file writes with in-memory worker snapshots and an aggregate named-pipe request.
+
+<details>
+<summary><strong>Service design, polling, persistence and hardware interfaces</strong></summary>
+
+| Component | Implementation |
+| --- | --- |
+| Desktop UI | React 19, TypeScript, Vite and Tauri 2 / WebView2 |
+| Hardware service | Rust Windows service, with capability, telemetry, persistence and IPC workers |
+| Local service identity | `PowerForgeService` |
+| Local IPC | `\\.\pipe\PowerForgeService` |
+| Durable service settings | `%ProgramData%\PowerForge\Service\state` |
+| Fan / platform writes | Supported Acer firmware/WMI methods; Windows power policy readback where applicable |
+| GPU telemetry | NVIDIA NVML when active GPU use is detected; optional power telemetry remains off by default |
+| Debugging | On-demand diagnostic RPC and bounded warning/error logs; no continuous diagnostic export |
+
+PowerForge's aggregate poll runs without relying on stale disk snapshots, pauses UI sampling while hidden and separates requested from last service-accepted fan modes. Durable changes use serialized, atomic settings writes, while transient readbacks stay in memory.
+
+The local transport has received initial hardening, but a complete privilege-boundary audit, bounded request handling and comprehensive recovery tests remain outstanding. Keep firmware write operations restricted and do not treat local IPC as a finished security audit.
+
+The project aims to lower unnecessary CPU and I/O activity, not promise a specific CPU percentage or FPS increase. See the [engineering audit and benchmarking protocol](https://github.com/The-Power-0/PowerForge/blob/powerforge/development/docs/POWERFORGE-DEVELOPMENT.md).
+
+</details>
+
+## Compatibility
+
+PowerForge's first target is the **Acer Nitro V 15 ANV15-51**.
+
+| Component | Initial development target |
+| --- | --- |
+| Laptop | Acer Nitro V 15 ANV15-51 |
+| Operating system | Windows 11, x64 |
+| Processor | Intel Core i5-13420H |
+| Graphics | NVIDIA GeForce RTX 3050 Laptop GPU (6 GB target) |
+| Runtime | Microsoft Edge WebView2 |
+| Hardware support | Model- and firmware-dependent Acer interfaces |
+
+This is the intended validation configuration, **not** a certified compatibility list. Other Nitro models, Predator systems and non-Acer laptops are not guaranteed to work. Firmware revisions, GPU configurations and Windows drivers can change available features.
+
+## Installation & migration
+
+PowerForge is currently an experimental alpha. Do not replace a working laptop controller with an unvalidated build unless you can supervise the hardware and restore the original setup.
+
+<details>
+<summary><strong>Planned installation flow for the alpha setup</strong></summary>
+
+1. Review [release status](#release-status), release notes and applicable hardware limitations.
+2. Back up the current controller's settings and retain a way to reinstall your existing software.
+3. Remove AeroForge separately before installing PowerForge. Do not run both services.
+4. If the candidate setup detects a machine-wide NitroSense installation, it asks for confirmation before invoking the registered vendor uninstaller. Cancelling or failed removal aborts setup.
+5. Per-user NitroSense installations must be removed through Windows Settings. A detected reboot requirement must be completed before retrying.
+6. The installer checks for known competing controllers before installing its own service. It does not promise to detect every other fan utility.
+7. After installation, supervise requested mode, physical RPM and temperature across Auto, Max, Custom, startup and resume. Stop testing and restore your known-working controller if the results are unexpected.
+
+PowerForge must not operate alongside NitroSense, AeroForge or another utility that writes the same firmware/embedded-controller settings. Rollback and staged settings migration require further validation; automatic migration is not promised.
+
+</details>
+
+## Diagnostics & support
+
+For PowerForge-specific bugs or feedback, use the [PowerForge issue tracker](https://github.com/The-Power-0/PowerForge/issues). Include your model, Windows revision, GPU, firmware version, selected fan mode, what you expected, and what actually happened.
+
+<details>
+<summary><strong>Read-only service diagnostics and benchmark tooling</strong></summary>
+
+On the PowerForge development branch, check the service status and run its on-demand diagnostic export from a suitable Windows PowerShell session:
 
 ```powershell
-npm.cmd install
+Get-Service PowerForgeService
+.\scripts\Export-PowerForgeDiagnostics.ps1
+```
+
+The export writes a JSON report to the Desktop. It includes local hardware identity, paths, process information and live service snapshots. Inspect the file and remove personal or sensitive details before sharing it.
+
+The development branch also contains `Measure-PowerForge.ps1` and `Compare-PowerForgeBenchmarks.ps1`. Follow the [matched benchmark protocol](https://github.com/The-Power-0/PowerForge/blob/powerforge/development/docs/POWERFORGE-DEVELOPMENT.md#benchmark-protocol-read-only-sampler) for comparable CPU, process I/O, FPS and frame-time results. Process I/O counters are not physical disk write measurements.
+
+For the original AeroForge controls and diagnostics, see [upstream documentation](docs/UPSTREAM-README.md) and the [upstream project](https://github.com/Faxcon/aeroforge-nitrosense-alternative-testing).
+
+</details>
+
+## Development
+
+Use the **PowerForge development branch**, rather than the inherited application source on `main`, for alpha work.
+
+<details>
+<summary><strong>Windows build prerequisites, local commands and validation</strong></summary>
+
+Prerequisites:
+
+- Node.js/npm suitable for the repository's locked dependencies (the alpha CI uses Node.js 24).
+- Stable Rust MSVC toolchain.
+- Visual Studio Build Tools with MSVC and Windows SDK components.
+- Microsoft Edge WebView2 runtime.
+
+Clone and select the PowerForge branch:
+
+```powershell
+git clone https://github.com/The-Power-0/PowerForge.git
+cd PowerForge
+git switch powerforge/development
+npm.cmd ci
 npm.cmd run dev
 ```
 
-## Production build
+Compile and validate the development candidate:
 
 ```powershell
 npm.cmd run build
+npm.cmd run lint
+cargo test --locked --manifest-path aeroforge-service/Cargo.toml
+cargo check --locked --manifest-path src-tauri/Cargo.toml --all-targets
+cargo test --locked --manifest-path tests/snapshot-store/Cargo.toml
 ```
 
-## Run as a desktop app
+For authorized Windows packaging work, the candidate build workflow prepares its bundled service resources and invokes the Tauri NSIS target:
 
 ```powershell
-npm.cmd run tauri:dev
+.\scripts\Prepare-BundleResources.ps1
+npm.cmd run tauri:build -- --config src-tauri/tauri.packaging.conf.json --bundles nsis
 ```
 
-## Windows prerequisites for Tauri
+The installer output is under `src-tauri/target/release/bundle/nsis/`. Building an installer does not certify hardware behavior or grant permission to redistribute it. Do not run the historical AeroForge installer or portable scripts from the PowerForge development branch.
 
-- Rust toolchain via `rustup`
-- Visual Studio Build Tools with MSVC and Windows SDK components
-- WebView2 runtime
+Further reading:
 
-## Package the desktop app
+- [PowerForge development audit, test gates and benchmark plan](https://github.com/The-Power-0/PowerForge/blob/powerforge/development/docs/POWERFORGE-DEVELOPMENT.md)
+- [GitHub Actions](https://github.com/The-Power-0/PowerForge/actions)
 
-```powershell
-npm.cmd run tauri:build
-```
+</details>
 
-## Create a portable folder
+## Credits, license & project identity
 
-```powershell
-npm.cmd run portable:build
-```
+PowerForge is derived from [AeroForge / AeroForge NitroSense Alternative](https://github.com/Faxcon/aeroforge-nitrosense-alternative-testing) by Noah and contributors. The upstream project history, [original README](docs/UPSTREAM-README.md), and applicable third-party notices are preserved.
 
-This creates:
+The upstream repository does **not** currently declare a project-wide software license in the audited source. The presence of a public GitHub fork and third-party component licenses does not establish a project-wide open-source license or authorization to distribute changed binaries. Redistribution permission and the applicable notices remain to be clarified; no new license is asserted here on behalf of upstream authors.
 
-- `portable\AeroForge Control Portable\`
-- `portable\AeroForge-Control-Portable-0.13.0.zip`
+The **Thermal Guardian** artwork uses a red/blue fan and metallic shield with a vector reconstruction of the Nitro N from a reference image. Acer and Nitro are associated with Acer Incorporated; their marks remain their respective owner's. PowerForge is an independent project, not an official Acer product or endorsement. The artwork does not establish trademark permission.
 
-## Install the Nitro key helper
+## The Power project family
 
-```powershell
-npm.cmd run startup:install
-```
+| Project | Role |
+| --- | --- |
+| **PowerForge** | Windows laptop cooling and hardware control |
+| [PowerPlay](https://github.com/The-Power-0/PowerPlay) | Fire TV Plex playback, PowerShuffle and audio calibration |
+| [PowerLink](https://github.com/The-Power-0/PowerLink) | Home Assistant companion for PowerPlay and room-to-room playback |
+| [HomeVision](https://github.com/The-Power-0/HomeVision) | Android TV / Fire TV fullscreen dashboard kiosk |
 
-This registers `aeroforge-hotkey-helper.exe --daemon` in the logged-in user session so the physical Nitro key can open or focus AeroForge without keeping the WebView UI resident. To remove it:
+These are independently maintained projects with separate compatibility, release and licensing status. No other Power project is required to use PowerForge.
 
-```powershell
-npm.cmd run startup:uninstall
-```
+<div align="center">
 
-## Support debug bundle
+<img src="assets/brand/powerforge-icon.svg" alt="PowerForge Thermal Guardian icon" width="96" />
 
-For users who cannot get AeroForge working, send them:
+**PowerForge**
 
-```text
-scripts\AeroForge-Debug-Collector.cmd
-```
+*Cooling. Control. Performance.*
 
-The portable ZIP also includes the same `AeroForge-Debug-Collector.cmd` beside
-`aeroforge-control.exe`. They can double-click it or run it from Command Prompt. It creates an
-`AeroForge-Debug-YYYYMMDD-HHMMSS.zip` on their Desktop with service status,
-named-pipe read-only probes, AeroForge logs and state snapshots, filtered Acer /
-Nitro / NVIDIA / WebView diagnostics, Windows event logs, power/display state,
-driver inventory, Defender status, startup entries, shortcut targets, update
-reachability, NVIDIA power-limit readback, AMD/CPU power diagnostics, read-only
-Acer WMI probes, app/service version facts, installer logs, UI performance logs,
-dxdiag output, filtered Windows Error Reporting crash inventories, and a root
-`summary.json`.
+[Releases](https://github.com/The-Power-0/PowerForge/releases) · [Development](https://github.com/The-Power-0/PowerForge/tree/powerforge/development) · [Report an issue](https://github.com/The-Power-0/PowerForge/issues)
 
-The collector is read-only. It skips binaries, images, staged update payloads,
-WebView cache/storage folders, and token-like filenames, then redacts common
-token/password/secret strings in copied text files. Launch it with
-`-Quick -PollSeconds 60` for a low-noise service/CPU/power/fan timeline, or
-`-Deep -PollSeconds 120 -PollIntervalMs 1000` for the full support timeline.
-Focused polling is also available, for example
-`-Poll fans pipe performance -PollSeconds 45 -PollIntervalMs 500` for custom fan
-or mode-switch lag, and `-Poll nvidia gpu-counters processes -PollSeconds 90`
-for dGPU idle or power-limit reports. Add `-NoNvidiaSmi` when testing whether
-NVIDIA command-line polling itself is waking the dGPU. Maintainers can add
-`-OutputRoot "C:\Temp\AeroForgeDebug"` to place the bundle somewhere other than
-the Desktop, or run `-ListOptions` to print every supported switch.
-
-## Notes for backend wiring later
-
-- `src/App.tsx` centralizes the mock state for all primary controls.
-- Fan curves are represented as temperature and speed points for both CPU and GPU zones.
-- Boot image upload uses `URL.createObjectURL()` for local preview only.
-- Charge-limit controls are safe UI state changes only.
-- `src-tauri/src/backend/` now contains the typed backend contract, capability snapshot, control snapshot, telemetry snapshot, and persistence-backed desktop state models exposed through Tauri commands.
-- The backend now persists AeroForge-owned control state to disk and routes power, GPU tuning, and fan writes through the AeroForge service.
-
-## AeroForge Windows service
-
-The repo now includes a separate barebones Windows service host under `aeroforge-service/`.
-
-Current shape:
-
-- one AeroForge-owned Windows service process
-- a thin supervisor that owns lifecycle and worker health only
-- parallel worker threads for capability, persistence, telemetry, and named-pipe IPC
-- worker snapshot files under `ProgramData\\AeroForge\\Service\\state`
-- a supervisor snapshot at `ProgramData\\AeroForge\\Service\\state\\supervisor.json`
-- local IPC over `\\.\pipe\AeroForgeService` instead of localhost ports
-- no dependency on Acer localhost services or other vendor IPC
-
-Current fan control path:
-
-- fan profile and custom-curve apply requests flow through the AeroForge service
-- the service calls `ROOT\\WMI` `AcerGamingFunction` directly on supported Acer Nitro hardware
-- `SetGamingFanBehavior` receives Acer behavior inputs for auto, max, and mixed custom fan profiles
-- `SetGamingFanSpeed` receives per-fan target inputs for CPU and GPU fan percentages
-- when Custom is active, the service re-reads telemetry and reapplies the curve-derived CPU/GPU speed targets every 5 seconds
-- RPM movement is verified separately through direct Acer sensor telemetry rather than trusting the write call alone
-- no NitroSense websocket, AcerAgentService PSSDK socket, or PredatorSense pipe dependency is used for AeroForge fan writes
-
-Current power control path:
-
-- Balanced, Performance, Turbo, and Custom base profiles prefer `AcerGamingFunction.SetGamingMiscSetting(0x0B, profile)` platform-profile writes and fall back to legacy `SetGamingProfile` only if the misc-setting path is unavailable
-- Custom layers the requested Windows processor-state policy over the selected firmware base
-- Quiet uses Acer platform profile value `0x00` plus the direct NVIDIA NVAPI Whisper path when available
-- Windows processor-state policy is still applied through `powercfg` and read back afterward for AC/DC verification
-- The legacy WinRing0 CPU MSR/RAPL path is not bundled or enabled in release builds because Windows Defender commonly flags that driver. For diagnostics only, maintainers can set `AEROFORGE_ENABLE_WINRING0=1` and provide a trusted external driver through `AEROFORGE_WINRING0_DRIVER`.
-
-Current read-only telemetry coverage:
-
-- Windows power status for battery percentage and AC state
-- Windows system CPU time sampling for CPU usage
-- standard Windows processor queries for current CPU clock
-- NVIDIA GPU temperature, utilization, clocks, and VRAM are read through NVML only while Windows reports active dedicated-GPU memory use, plus a short cooldown window. Windows counters are used only as the wake gate, not as displayed utilization. NVIDIA power draw and power-limit readback remain disabled by default to avoid the more aggressive polling path; maintainers can opt into that diagnostic power telemetry with `AEROFORGE_ENABLE_NVIDIA_TELEMETRY=1`.
-- direct `AcerGamingFunction.GetGamingSysInfo` reads for CPU/GPU/system temperatures and CPU/GPU fan RPMs when available
-- direct HID status reads for CPU and GPU fan speed on supported Nitro hardware
-- ACPI thermal-zone data as fallback platform thermals on supported systems
-- independent CPU-package and system-board thermal separation is still incomplete until AeroForge adds deeper EC or ACPI decoding
-
-Clean-room boundary:
-
-- AeroForge source does not include Acer source code, decompiled Acer code, or Acer binary string-analysis artifacts
-- Vendor names, WMI class names, method names, and numeric inputs are treated as runtime-observed interface facts
-
-Useful commands:
-
-```powershell
-npm.cmd run service:build
-npm.cmd run service:console
-```
-
-Install and uninstall scripts:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/Install-AeroForgeService.ps1
-powershell -ExecutionPolicy Bypass -File scripts/Uninstall-AeroForgeService.ps1
-```
-
-The install script registers `AeroForgeService` with delayed automatic startup so the service does not race early-boot NVIDIA initialization.
+</div>
