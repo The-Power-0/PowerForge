@@ -309,10 +309,9 @@ fn request(command: PipeRequest) -> Result<Value, Box<dyn std::error::Error + Se
 
 fn exchange(mut pipe: std::fs::File, command: PipeRequest)
     -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-    let serialized = serde_json::to_string(&command)?;
-    pipe.write_all(serialized.as_bytes())?;
-    pipe.write_all(b"\n")?;
-    pipe.flush()?;
+    let mut serialized = serde_json::to_vec(&command)?;
+    serialized.push(b'\n');
+    pipe.write_all(&serialized)?;
 
     let mut reader = BufReader::new(pipe);
     let mut line = String::new();

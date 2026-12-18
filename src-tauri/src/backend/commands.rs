@@ -157,24 +157,27 @@ pub fn append_performance_log(
 }
 
 #[tauri::command]
-pub fn check_for_updates(
+pub async fn check_for_updates(
     channel: Option<UpdateChannelId>,
     state: State<'_, BackendState>,
 ) -> Result<UpdateStatus, String> {
     let resolved_channel =
         channel.unwrap_or_else(|| state.controls().personal_settings.update_channel);
-    updater::refresh_status(state.updater(), resolved_channel).map_err(|error| error.to_string())
+    let store = state.updater_handle();
+    tauri::async_runtime::spawn_blocking(move || updater::refresh_status(&store, resolved_channel))
+        .await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn stage_update_download(
+pub async fn stage_update_download(
     channel: Option<UpdateChannelId>,
     state: State<'_, BackendState>,
 ) -> Result<UpdateStatus, String> {
     let resolved_channel =
         channel.unwrap_or_else(|| state.controls().personal_settings.update_channel);
-    updater::stage_latest_update(state.updater(), resolved_channel)
-        .map_err(|error| error.to_string())
+    let store = state.updater_handle();
+    tauri::async_runtime::spawn_blocking(move || updater::stage_latest_update(&store, resolved_channel))
+        .await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
 }
 
 #[tauri::command]

@@ -89,6 +89,10 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
         });
         }
         // Static modes need no periodic process scans or snapshot serialization.
+        if config.mode == Mode::Auto && !sample_hardware(&paths) {
+            if !super::wait_for_work(&paths, &stop, false) { break; }
+            continue;
+        }
         let interval = if config.mode == Mode::Auto { 5 } else { 60 };
         sleep_until_next_tick(Duration::from_secs(interval), &stop);
     }

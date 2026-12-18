@@ -127,11 +127,7 @@ pub fn read_firmware_sensor_snapshot(
         if [cpu_temp, gpu_temp, cpu_fan, gpu_fan, system_temp].iter().all(Option::is_none) {
             return Err("No Acer sensor values returned".into());
         }
-        let supported_sensors = read(0x0000);
-        let battery_status = read(0x0002);
         Ok(AcerFirmwareSensorReadback {
-            supported_sensors: supported_sensors.map(|value| ((value >> 24) & 0xFFFF) as u16),
-            battery_status,
             cpu_temp_c: decode_sysinfo_sensor(cpu_temp),
             gpu_temp_c: decode_sysinfo_sensor(gpu_temp),
             system_temp_c: decode_sysinfo_sensor(system_temp),
@@ -157,8 +153,6 @@ pub struct AcerWmiMethodResult {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AcerFirmwareSensorReadback {
-    pub supported_sensors: Option<u16>,
-    pub battery_status: Option<u64>,
     pub cpu_temp_c: Option<u16>,
     pub gpu_temp_c: Option<u16>,
     pub system_temp_c: Option<u16>,

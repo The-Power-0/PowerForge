@@ -346,11 +346,24 @@ fn persist_supervisor_snapshot(
 static STOP_WAKE: std::sync::Condvar = std::sync::Condvar::new();
 static WAIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub fn wake_ipc_listener() {
-    {
-        let _guard = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        STOP_WAKE.notify_all();
+pub fn notify_workers() {
+    let _guard = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    STOP_WAKE.notify_all();
+}
+
+// No timed wakeups when firmware owns cooling and the dashboard has no readers.
+// Recheck the predicate under the same mutex used by notify_workers to avoid lost wakes.
+pub fn wait_for_work(paths: &ServicePaths, stop: &AtomicBool, custom_only: bool) -> bool {
+    let ready = || if custom_only { gaming::custom(paths) } else { gaming::sample_hardware(paths) };
+    if !ready() {
+        let guard = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drop(STOP_WAKE.wait_while(guard, |_| !stop.load(Ordering::SeqCst) && !ready()));
     }
+    !stop.load(Ordering::SeqCst)
+}
+
+pub fn wake_ipc_listener() {
+    notify_workers();
     ipc::wake_listener();
 }
 
@@ -364,6 +377,8 @@ pub fn run_periodic_worker(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut last_event = None::<std::time::Instant>;
     while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+        let idle_at_start = matches!(name, "telemetry-worker" | "gpu-worker")
+            && !gaming::sample_hardware(&paths);
         let started = std::time::Instant::now();
         let result = tick(&paths);
         paths.record_timing(name, started.elapsed());
@@ -378,6 +393,13 @@ pub fn run_periodic_worker(
                 interval_seconds: next_interval.as_secs(), timestamp_unix: unix_timestamp(),
             });
             last_event = Some(std::time::Instant::now());
+        }
+        if matches!(name, "control-worker" | "telemetry-worker" | "gpu-worker") {
+            let custom_only = name == "control-worker";
+            if idle_at_start || (custom_only && !gaming::custom(&paths)) || (!custom_only && !gaming::sample_hardware(&paths)) {
+                if !wait_for_work(&paths, &stop_flag, custom_only) { break; }
+                continue;
+            }
         }
         sleep_until_next_tick(next_interval, &stop_flag);
     }

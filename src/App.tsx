@@ -6,6 +6,7 @@ import {
 } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import './App.css'
+import { createProfileQueue } from './lib/profileQueue'
 import powerforgeMark from './assets/powerforge-mark.svg'
 import powerforgeWordmark from './assets/powerforge-wordmark.svg'
 import {
@@ -21,7 +22,6 @@ import {
   checkForUpdates,
   getBackendBootstrap,
   getBackendPollSnapshot,
-  getLiveControlSnapshot,
   installStagedUpdate,
   saveControlSnapshot,
   setNvidiaTelemetryEnabled,
@@ -459,7 +459,6 @@ const tempMax = 90
 const speedMin = 0
 const speedMax = 100
 const BACKEND_POLL_INTERVAL_MS = 1000
-const UNFOCUSED_BACKEND_POLL_INTERVAL_MS = 3000
 const RUNTIME_ESTIMATE_COUNTDOWN_SEC = 30
 const PERFORMANCE_LOG_BATCH_SIZE = 16
 const PERFORMANCE_LOG_FLUSH_DELAY_MS = 1500
@@ -930,19 +929,6 @@ function isDesktopRuntime() {
   return Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
 }
 
-function waitForNextPaint() {
-  return new Promise<void>((resolve) => {
-    if (typeof window.requestAnimationFrame !== 'function') {
-      window.setTimeout(resolve, 0)
-      return
-    }
-
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => resolve())
-    })
-  })
-}
-
 function formatStageFitValue(snapshot: StageFitSnapshot | undefined) {
   if (!snapshot) {
     return null
@@ -1377,10 +1363,11 @@ function App() {
   const backendPollInFlightRef = useRef(false)
   const controlApplyInFlightRef = useRef(0)
   const controlApplyRevisionRef = useRef(0)
-  const powerProfileApplyInFlightRef = useRef(false)
-  const queuedPowerProfileRef = useRef<PowerProfile['id'] | null>(null)
-  const fanProfileApplyInFlightRef = useRef(false)
-  const queuedFanProfileRef = useRef<FanProfile['id'] | null>(null)
+  const [profileQueue] = useState(createProfileQueue)
+  const latestClick = useRef(0)
+  const latestProfileClick = useRef({ power: 0, fan: 0 })
+  const [profileReply, setProfileReply] = useState({ power: '', fan: '' })
+  const pulseTimer = useRef<number | undefined>(undefined)
   const lastTransportDebugRef = useRef<string>('')
   const lastPollHeartbeatRef = useRef(0)
   const runtimeEstimateSessionRef = useRef(false)
@@ -1395,7 +1382,6 @@ function App() {
   const [customPowerBase, setCustomPowerBase] = useState<CustomPowerBaseId>('performance')
   const customPowerBaseRef = useRef<CustomPowerBaseId>('performance')
   const customPowerApplyTimerRef = useRef<number | null>(null)
-  const customPowerApplyRevisionRef = useRef(0)
   const [gpuOverclock, setGpuOverclock] = useState<GpuTuningState>(defaultGpuOverclock)
   const [customOcSlot, setCustomOcSlot] = useState<OcProfileSlot>(defaultCustomOcSlot)
   const [activeOcSlot, setActiveOcSlot] = useState<string>('daily')
@@ -1432,7 +1418,7 @@ function App() {
   const [customBootPreview, setCustomBootPreview] = useState<string | null>(null)
   const [customBootFilename, setCustomBootFilename] = useState<string>('custom-boot.png')
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>('stable')
-  const [checkForUpdatesOnLaunch, setCheckForUpdatesOnLaunch] = useState(true)
+  const [checkForUpdatesOnLaunch, setCheckForUpdatesOnLaunch] = useState(false)
   const [backendCapabilities, setBackendCapabilities] = useState<CapabilitySnapshot | null>(null)
   const [backendVersion, setBackendVersion] = useState('0.13.0')
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
@@ -1449,7 +1435,6 @@ function App() {
   const [glowTarget, setGlowTarget] = useState<string>('turbo')
   const [shellStatus, setShellStatus] = useState('Browser preview shell')
   const [serviceConnected, setServiceConnected] = useState(false)
-  const serviceConnectedRef = useRef(false)
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null)
   const [liveTelemetry, setLiveTelemetry] = useState<TelemetrySnapshot | null>(null)
   const [telemetrySourceLabel, setTelemetrySourceLabel] = useState('No telemetry')
@@ -1828,12 +1813,10 @@ function App() {
     customPowerBaseRef.current = customPowerBase
   }, [customPowerBase])
 
-  useEffect(() => {
-    serviceConnectedRef.current = serviceConnected
-  }, [serviceConnected])
 
   useEffect(
     () => () => {
+      window.clearTimeout(pulseTimer.current)
       if (customPowerApplyTimerRef.current !== null) {
         window.clearTimeout(customPowerApplyTimerRef.current)
       }
@@ -2274,10 +2257,11 @@ function App() {
   }
 
   async function refreshCachedLiveControlsAfterApply() {
-    const refreshStartedMs = performance.now()
+    const revision = controlApplyRevisionRef.current
 
     try {
       const snapshot = await getBackendPollSnapshot()
+      if (revision !== controlApplyRevisionRef.current || controlApplyInFlightRef.current) return
       setServiceConnected(snapshot.service.connected)
       setTelemetrySourceLabel(describeTelemetrySource(snapshot.service.connected, snapshot.telemetry))
       setLastBackendError(snapshot.service.connected ? null : snapshot.service.detail)
@@ -2291,15 +2275,9 @@ function App() {
         setLastBackendPollAt(formatDebugClock(new Date()))
       }
 
-      return {
-        liveControls: snapshot.liveControls,
-        refreshMs: performance.now() - refreshStartedMs,
-      }
     } catch (error) {
-      pushTransportDebugEventRef.current(`post-apply cached refresh failed: ${describeError(error)}`)
-      return {
-        liveControls: null,
-        refreshMs: performance.now() - refreshStartedMs,
+      if (revision === controlApplyRevisionRef.current) {
+        pushTransportDebugEventRef.current(`post-apply refresh failed: ${describeError(error)}`)
       }
     }
   }
@@ -2597,6 +2575,7 @@ function App() {
     let cancelled = false
 
     async function detectShell() {
+      const bootstrapRevision = controlApplyRevisionRef.current
       const bootstrapStartedAt = performance.now()
       let backendBootstrapMs = 0
       let persistenceMs = 0
@@ -2617,7 +2596,7 @@ function App() {
         const liveControls = bootstrap.liveControls
         liveControlsMs = 0
 
-        if (!cancelled) {
+        if (!cancelled && bootstrapRevision === controlApplyRevisionRef.current) {
           setBackendCapabilities(bootstrap.capabilities)
           applyBackendControlSnapshot(
             mergeControlsWithLiveSnapshot(bootstrap.controls, liveControls),
@@ -2724,7 +2703,7 @@ function App() {
     void detectShell()
 
     async function pollBackend() {
-      if (document.visibilityState === 'hidden' || backendPollInFlightRef.current || controlApplyInFlightRef.current > 0) {
+      if (!document.hasFocus() || document.visibilityState === 'hidden' || backendPollInFlightRef.current || controlApplyInFlightRef.current > 0) {
         return
       }
 
@@ -2740,7 +2719,7 @@ function App() {
       try {
         const backendCommandStartedMs = performance.now()
         const pollSnapshot = await getBackendPollSnapshot()
-        if (pollRevision !== controlApplyRevisionRef.current || controlApplyInFlightRef.current > 0) return
+        if (!document.hasFocus() || pollRevision !== controlApplyRevisionRef.current || controlApplyInFlightRef.current > 0) return
         backendCommandMs = performance.now() - backendCommandStartedMs
         const service = pollSnapshot.service
         const telemetry = pollSnapshot.telemetry
@@ -2832,13 +2811,9 @@ function App() {
 
     let pollTimer = 0
 
-    function currentPollInterval() {
-      return document.hasFocus() ? BACKEND_POLL_INTERVAL_MS : UNFOCUSED_BACKEND_POLL_INTERVAL_MS
-    }
-
-    function scheduleNextPoll(delay = currentPollInterval()) {
+    function scheduleNextPoll(delay = BACKEND_POLL_INTERVAL_MS) {
       window.clearTimeout(pollTimer)
-      if (document.visibilityState === 'hidden') return
+      if (!document.hasFocus() || document.visibilityState === 'hidden') return
       pollTimer = window.setTimeout(() => {
         void pollBackend().finally(() => {
           if (!cancelled) {
@@ -2865,6 +2840,11 @@ function App() {
       }
     }
 
+    const stopPolling = () => {
+      window.clearTimeout(pollTimer)
+      setTelemetrySourceLabel('Monitoring paused while unfocused')
+    }
+    window.addEventListener('blur', stopPolling)
     window.addEventListener('focus', onVisibilityChange)
     document.addEventListener('visibilitychange', onVisibilityChange)
     scheduleNextPoll()
@@ -2872,6 +2852,7 @@ function App() {
     return () => {
       cancelled = true
       backendPollInFlightRef.current = false
+      window.removeEventListener('blur', stopPolling)
       window.removeEventListener('focus', onVisibilityChange)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.clearTimeout(pollTimer)
@@ -2893,384 +2874,90 @@ function App() {
 
   function pulseControl(target: string) {
     setGlowTarget(target)
-    window.clearTimeout((pulseControl as typeof pulseControl & { timer?: number }).timer)
-    ;(pulseControl as typeof pulseControl & { timer?: number }).timer = window.setTimeout(
+    window.clearTimeout(pulseTimer.current)
+    pulseTimer.current = window.setTimeout(
       () => setGlowTarget(''),
       1200,
     )
   }
 
-  async function handlePowerProfile(profileId: PowerProfile['id']) {
-    if (profileId === 'custom' && customPowerApplyTimerRef.current !== null) {
-      window.clearTimeout(customPowerApplyTimerRef.current)
-      customPowerApplyTimerRef.current = null
-      customPowerApplyRevisionRef.current += 1
-    }
-
-    const nextProcessorState = getProcessorStateForPowerProfile(
-      profileId,
-      customProcessorStateRef.current,
-    )
-    const profileName = powerProfiles.find((profile) => profile.id === profileId)?.name ?? 'Power'
-
-    if (profileId === 'custom') {
-      customProcessorStateRef.current = nextProcessorState
-      setCustomProcessorState(nextProcessorState)
-    }
-
-    const hasService = serviceConnectedRef.current
-    const processorPolicyEnabled = processorStateControlEnabledRef.current
-
-    setActivePowerProfile(profileId)
-    setStatusMessage(
-      hasService
-        ? processorPolicyEnabled
-          ? `${profileName} profile apply requested.`
-          : `${profileName} profile apply requested. CPU min/max writes are off.`
-        : `${profileName} profile staged in the frontend preview.`,
-    )
-    pulseControl(profileId)
-    queuePerformanceEvent('power-profile-select', profileId, {
-      serviceConnected: hasService,
-    })
-
-    if (!hasService) {
-      await waitForNextPaint()
-      await persistStagedControls({
-        activePowerProfile: profileId,
-        ...(profileId === 'custom' ? { customProcessorState: nextProcessorState } : {}),
-      })
-      return
-    }
-
-    if (powerProfileApplyInFlightRef.current) {
-      queuedPowerProfileRef.current = profileId
-      setStatusMessage(`${profileName} profile queued after the current hardware apply finishes.`)
-      queuePerformanceEvent('power-profile-apply-queued', profileId)
-      await waitForNextPaint()
-      return
-    }
-
-    powerProfileApplyInFlightRef.current = true
-    const applyStartedMs = performance.now()
-    beginControlApply()
-    queuePerformanceEvent('power-profile-apply-started', profileId, {
-      minPercent: nextProcessorState.min,
-      maxPercent: nextProcessorState.max,
-      processorStateControlEnabled: processorPolicyEnabled,
-    })
-
-    try {
-      await waitForNextPaint()
-      const updatedControls = await applyPowerProfile(
-        profileId,
-        {
-          minPercent: nextProcessorState.min,
-          maxPercent: nextProcessorState.max,
-        },
-        profileId === 'custom' ? customPowerBaseRef.current : null,
-        processorPolicyEnabled,
-      )
-      const refreshed = await refreshCachedLiveControlsAfterApply()
-      const liveControls = refreshed.liveControls
-      const queuedProfile = queuedPowerProfileRef.current
-      const resultSuperseded = queuedProfile !== null && queuedProfile !== profileId
-
-      if (!resultSuperseded) {
-        applyBackendControlSnapshot(
-          mergeControlsWithLiveSnapshot(updatedControls, liveControls),
-          setActivePowerProfile,
-          setCustomProcessorState,
-          setCustomPowerBase,
-          setGpuOverclock,
-          setCustomOcSlot,
-          setActiveOcSlot,
-          setOcApplyState,
-          setOcTuningLocked,
-          setActiveFanProfile,
-          commitCustomCurves,
-          setFanSyncLockEnabled,
-          commitSmartChargingEnabled,
-          commitProcessorStateControlEnabled,
-          commitNvidiaTelemetryEnabled,
-          setUsbPowerEnabled,
-          commitBlueLightFilterEnabled,
-          setSelectedBootArt,
-          setCustomBootFilename,
-          setUpdateChannel,
-          setCheckForUpdatesOnLaunch,
-        )
+  function requestProfile(kind: 'power' | 'fan', id: string, run: () => Promise<string>) {
+    const click = ++latestClick.current
+    const started = performance.now()
+    latestProfileClick.current[kind] = click
+    function showReply(label: string) {
+      if (latestProfileClick.current[kind] === click) {
+        setProfileReply(previous => ({ ...previous, [kind]: label }))
       }
-      queuePerformanceEvent('power-profile-apply-finished', profileId, {
-        totalMs: performance.now() - applyStartedMs,
-        refreshMs: refreshed.refreshMs,
-        superseded: resultSuperseded,
-        queuedProfile,
-      })
-
-      if (!resultSuperseded) {
-        if (!processorPolicyEnabled) {
-          setStatusMessage(
-            `${profileName} profile applied through the PowerForge service. CPU min/max writes were skipped by Settings.`,
-          )
-        } else {
-          setStatusMessage(
-        `${profileName} profile applied through the PowerForge service${
-          liveControls?.processorStateReadback
-            ? ` and verified as AC ${liveControls.processorStateReadback.ac.minPercent}/${liveControls.processorStateReadback.ac.maxPercent} • DC ${liveControls.processorStateReadback.dc.minPercent}/${liveControls.processorStateReadback.dc.maxPercent}.`
-            : '.'
-        }`,
-          )
+    }
+    showReply(`Applying ${id}…`)
+    setStatusMessage(`Applying ${id} ${kind} profile…`)
+    profileQueue.submit(kind, async () => {
+      beginControlApply()
+      const sent = performance.now()
+      try {
+        const message = await run()
+        showReply(`${id} · Service reply in ${Math.round(performance.now() - started)} ms`)
+        if (click === latestClick.current) setStatusMessage(message)
+        if (activeTabRef.current === 'debug') {
+          queuePerformanceEvent(`${kind}-profile-apply-finished`, id, {
+            dispatchMs: sent - started, totalMs: performance.now() - started,
+          })
         }
+      } catch (error) {
+        showReply(`${id} failed · See Debug`)
+        if (click === latestClick.current) setStatusMessage(`${kind} profile failed: ${describeError(error)}`)
+        pushDebugEvent(`${kind} ${id} failed: ${describeError(error)}`)
+      } finally {
+        endControlApply()
+        // A readback must never hold the next write in the queue.
+        if (!profileQueue.hasPending()) void refreshCachedLiveControlsAfterApply()
       }
-    } catch (error) {
-      queuePerformanceEvent('power-profile-apply-failed', profileId, {
-        totalMs: performance.now() - applyStartedMs,
-        error: describeError(error),
-      })
-      setStatusMessage(
-        `Power profile apply failed: ${error instanceof Error ? error.message : String(error)}`,
-      )
-    } finally {
-      powerProfileApplyInFlightRef.current = false
-      const queuedProfile = queuedPowerProfileRef.current
-      queuedPowerProfileRef.current = null
-      endControlApply()
-      if (queuedProfile !== null && queuedProfile !== profileId) {
-        queuePerformanceEvent('power-profile-apply-draining-queued', queuedProfile, {
-          previousProfile: profileId,
-        })
-        void handlePowerProfile(queuedProfile)
-      }
-    }
+    })
   }
 
-  function scheduleCustomPowerApply(
-    nextProcessorState: { min: number; max: number },
-    nextBase: CustomPowerBaseId,
-    reason: string,
-  ) {
-    if (!serviceConnectedRef.current) {
-      setStatusMessage(`${reason} in the preview.`)
-      return
-    }
-
+  function handlePowerProfile(profileId: PowerProfile['id']) {
     if (customPowerApplyTimerRef.current !== null) {
       window.clearTimeout(customPowerApplyTimerRef.current)
+      customPowerApplyTimerRef.current = null
     }
+    const next = getProcessorStateForPowerProfile(profileId, customProcessorStateRef.current)
+    const base = profileId === 'custom' ? customPowerBaseRef.current : null
+    setActivePowerProfile(profileId)
+    pulseControl(profileId)
+    if (!isDesktopRuntime()) {
+      void persistStagedControls({ activePowerProfile: profileId })
+      return
+    }
+    requestProfile('power', profileId, async () => {
+      const enabled = processorStateControlEnabledRef.current
+      await applyPowerProfile(profileId, { minPercent: next.min, maxPercent: next.max }, base, enabled)
+      const label = powerProfiles.find((profile) => profile.id === profileId)?.name ?? profileId
+      return `${label} accepted by the service.${enabled ? '' : ' CPU policy unchanged.'}`
+    })
+  }
 
-    const revision = customPowerApplyRevisionRef.current + 1
-    customPowerApplyRevisionRef.current = revision
-    setStatusMessage(
-      processorStateControlEnabledRef.current
-        ? `${reason}. Applying to Windows processor policy...`
-        : `${reason}. Applying firmware mode with CPU min/max writes off...`,
-    )
-
+  function scheduleCustomPowerApply() {
+    if (customPowerApplyTimerRef.current !== null) window.clearTimeout(customPowerApplyTimerRef.current)
+    profileQueue.cancel('power')
     customPowerApplyTimerRef.current = window.setTimeout(() => {
       customPowerApplyTimerRef.current = null
-      void applyCustomPowerPolicy(revision, nextProcessorState, nextBase)
-    }, 600)
+      handlePowerProfile('custom')
+    }, 120)
   }
 
-  async function applyCustomPowerPolicy(
-    revision: number,
-    nextProcessorState: { min: number; max: number },
-    nextBase: CustomPowerBaseId,
-  ) {
-    if (!serviceConnectedRef.current) {
-      return
-    }
-
-    const processorPolicyEnabled = processorStateControlEnabledRef.current
-
-    try {
-      const updatedControls = await applyPowerProfile(
-        'custom',
-        {
-          minPercent: nextProcessorState.min,
-          maxPercent: nextProcessorState.max,
-        },
-        nextBase,
-        processorPolicyEnabled,
-      )
-      const liveControls = await getLiveControlSnapshot().catch(() => null)
-
-      if (revision !== customPowerApplyRevisionRef.current) {
-        return
-      }
-
-      applyBackendControlSnapshot(
-        mergeControlsWithLiveSnapshot(updatedControls, liveControls),
-        setActivePowerProfile,
-        setCustomProcessorState,
-        setCustomPowerBase,
-        setGpuOverclock,
-        setCustomOcSlot,
-        setActiveOcSlot,
-        setOcApplyState,
-        setOcTuningLocked,
-        setActiveFanProfile,
-        commitCustomCurves,
-        setFanSyncLockEnabled,
-        commitSmartChargingEnabled,
-        commitProcessorStateControlEnabled,
-        commitNvidiaTelemetryEnabled,
-        setUsbPowerEnabled,
-        commitBlueLightFilterEnabled,
-        setSelectedBootArt,
-        setCustomBootFilename,
-        setUpdateChannel,
-        setCheckForUpdatesOnLaunch,
-      )
-      liveControlSnapshotRef.current = liveControls
-      setLiveControlSnapshot(liveControls)
-
-      setStatusMessage(
-        !processorPolicyEnabled
-          ? 'Custom power policy applied. CPU min/max writes were skipped by Settings.'
-          : liveControls?.processorStateReadback
-          ? `Custom processor state applied and verified as AC ${liveControls.processorStateReadback.ac.minPercent}/${liveControls.processorStateReadback.ac.maxPercent} \u2022 DC ${liveControls.processorStateReadback.dc.minPercent}/${liveControls.processorStateReadback.dc.maxPercent}.`
-          : `Custom processor state applied as ${nextProcessorState.min}/${nextProcessorState.max}.`,
-      )
-    } catch (error) {
-      if (revision !== customPowerApplyRevisionRef.current) {
-        return
-      }
-
-      setStatusMessage(`Custom processor apply failed: ${describeError(error)}`)
-    }
-  }
-
-  async function handleFanProfile(profileId: FanProfile['id']) {
-    const profileName = fanProfiles.find((profile) => profile.id === profileId)?.name ?? 'Fan'
-    const hasService = serviceConnectedRef.current
-
+  function handleFanProfile(profileId: FanProfile['id']) {
     setActiveFanProfile(profileId)
-    setStatusMessage(
-      hasService
-        ? `${profileName} fan mode apply requested.`
-        : `${profileName} fan mode staged in the frontend preview.`,
-    )
     pulseControl(profileId)
-    queuePerformanceEvent('fan-profile-select', profileId, {
-      serviceConnected: hasService,
+    if (!isDesktopRuntime()) {
+      void persistStagedControls({ activeFanProfile: profileId })
+      return
+    }
+    const curves = profileId === 'custom' ? toBackendCurveSet(customCurvesRef.current) : null
+    requestProfile('fan', profileId, async () => {
+      const result = curves ? await applyCustomFanCurves(curves) : await applyFanProfile(profileId)
+      return result.detail
     })
-
-    if (!hasService) {
-      await waitForNextPaint()
-      await persistStagedControls({ activeFanProfile: profileId })
-      return
-    }
-
-    if (fanProfileApplyInFlightRef.current) {
-      queuedFanProfileRef.current = profileId
-      setStatusMessage(`${profileName} fan mode queued after the current hardware apply finishes.`)
-      queuePerformanceEvent('fan-profile-apply-queued', profileId)
-      await waitForNextPaint()
-      return
-    }
-
-    fanProfileApplyInFlightRef.current = true
-    const applyStartedMs = performance.now()
-    beginControlApply()
-    queuePerformanceEvent('fan-profile-apply-started', profileId)
-
-    try {
-      await waitForNextPaint()
-      const result =
-        profileId === 'custom'
-          ? await applyCustomFanCurves(toBackendCurveSet(customCurvesRef.current))
-          : await applyFanProfile(profileId)
-      const refreshed = await refreshCachedLiveControlsAfterApply()
-      const liveControls = refreshed.liveControls
-      const queuedProfile = queuedFanProfileRef.current
-      const resultSuperseded = queuedProfile !== null && queuedProfile !== profileId
-
-      if (!resultSuperseded) {
-        applyBackendControlSnapshot(
-        mergeControlsWithLiveSnapshot(result.controls, liveControls),
-        setActivePowerProfile,
-        setCustomProcessorState,
-        setCustomPowerBase,
-        setGpuOverclock,
-        setCustomOcSlot,
-        setActiveOcSlot,
-        setOcApplyState,
-        setOcTuningLocked,
-        setActiveFanProfile,
-        commitCustomCurves,
-        setFanSyncLockEnabled,
-        commitSmartChargingEnabled,
-        commitProcessorStateControlEnabled,
-        commitNvidiaTelemetryEnabled,
-        setUsbPowerEnabled,
-        commitBlueLightFilterEnabled,
-        setSelectedBootArt,
-        setCustomBootFilename,
-        setUpdateChannel,
-        setCheckForUpdatesOnLaunch,
-      )
-      }
-      queuePerformanceEvent('fan-profile-apply-finished', profileId, {
-        totalMs: performance.now() - applyStartedMs,
-        refreshMs: refreshed.refreshMs,
-        superseded: resultSuperseded,
-        queuedProfile,
-      })
-      if (!resultSuperseded) {
-        setStatusMessage(result.detail)
-      }
-    } catch (error) {
-      queuePerformanceEvent('fan-profile-apply-failed', profileId, {
-        totalMs: performance.now() - applyStartedMs,
-        error: describeError(error),
-      })
-      setStatusMessage(`Fan profile apply failed: ${describeError(error)}`)
-    } finally {
-      fanProfileApplyInFlightRef.current = false
-      const queuedProfile = queuedFanProfileRef.current
-      queuedFanProfileRef.current = null
-      endControlApply()
-      if (queuedProfile !== null && queuedProfile !== profileId) {
-        queuePerformanceEvent('fan-profile-apply-draining-queued', queuedProfile, {
-          previousProfile: profileId,
-        })
-        void handleFanProfile(queuedProfile)
-      }
-    }
-  }
-
-  async function applyCustomCurvesToService(nextCurves: CurveSet) {
-    const result = await applyCustomFanCurves(toBackendCurveSet(nextCurves))
-    const liveControls = await getLiveControlSnapshot().catch(() => null)
-
-    applyBackendControlSnapshot(
-      result.controls,
-      setActivePowerProfile,
-      setCustomProcessorState,
-      setCustomPowerBase,
-      setGpuOverclock,
-      setCustomOcSlot,
-      setActiveOcSlot,
-      setOcApplyState,
-      setOcTuningLocked,
-      setActiveFanProfile,
-      commitCustomCurves,
-      setFanSyncLockEnabled,
-      commitSmartChargingEnabled,
-      commitProcessorStateControlEnabled,
-      commitNvidiaTelemetryEnabled,
-      setUsbPowerEnabled,
-      commitBlueLightFilterEnabled,
-      setSelectedBootArt,
-      setCustomBootFilename,
-      setUpdateChannel,
-      setCheckForUpdatesOnLaunch,
-    )
-    liveControlSnapshotRef.current = liveControls
-    setLiveControlSnapshot(liveControls)
-    return result.detail
   }
 
   async function finalizeCustomCurveEdit(
@@ -3285,32 +2972,22 @@ function App() {
       pulseControl('custom')
     }
 
+    if (nextActiveFanProfile === 'custom' && isDesktopRuntime()) {
+      const curves = toBackendCurveSet(nextCurves)
+      requestProfile('fan', 'custom', async () => {
+        const result = await applyCustomFanCurves(curves)
+        return options?.statusMessage ?? result.detail
+      })
+      if (options?.fanSyncLockState === undefined) return
+    }
+
     await persistStagedControls({
       activeFanProfile: nextActiveFanProfile,
       customCurves: nextCurves,
       fanSyncLockEnabled: nextFanSyncLockEnabled,
     })
-
-    if (!serviceConnected) {
-      setStatusMessage(
-        options?.statusMessage ??
-          'Custom fan curves saved to the preview. Connect the PowerForge service to apply them on hardware.',
-      )
-      return
-    }
-
-    if (nextActiveFanProfile !== 'custom') {
-      if (options?.statusMessage) {
-        setStatusMessage(options.statusMessage)
-      }
-      return
-    }
-
-    try {
-      const detail = await applyCustomCurvesToService(nextCurves)
-      setStatusMessage(options?.statusMessage ?? detail)
-    } catch (error) {
-      setStatusMessage(`Custom fan curve apply failed: ${describeError(error)}`)
+    if (nextActiveFanProfile !== 'custom' || !isDesktopRuntime()) {
+      setStatusMessage(options?.statusMessage ?? 'Custom fan curves saved.')
     }
   }
   finalizeCustomCurveEditRef.current = finalizeCustomCurveEdit
@@ -3698,7 +3375,7 @@ function App() {
     if (!nextEnabled && customPowerApplyTimerRef.current !== null) {
       window.clearTimeout(customPowerApplyTimerRef.current)
       customPowerApplyTimerRef.current = null
-      customPowerApplyRevisionRef.current += 1
+      profileQueue.cancel('power')
     }
 
     commitProcessorStateControlEnabled(nextEnabled)
@@ -3782,15 +3459,7 @@ function App() {
     setCustomProcessorState(nextState)
 
     setActivePowerProfile('custom')
-    void persistStagedControls({
-      activePowerProfile: 'custom',
-      customProcessorState: nextState,
-    })
-    scheduleCustomPowerApply(
-      nextState,
-      customPowerBaseRef.current,
-      `Custom processor state updated to ${nextState.min}% minimum / ${nextState.max}% maximum`,
-    )
+    scheduleCustomPowerApply()
     pulseControl('custom')
   }
 
@@ -3802,19 +3471,7 @@ function App() {
     customPowerBaseRef.current = nextBase
     setCustomPowerBase(nextBase)
     setActivePowerProfile('custom')
-    void persistStagedControls({
-      activePowerProfile: 'custom',
-      customPowerBase: nextBase,
-    })
-
-    const selectedBase =
-      customPowerBaseOptions.find((option) => option.id === nextBase)?.name ?? nextBase
-    scheduleCustomPowerApply(
-      customProcessorStateRef.current,
-      nextBase,
-      `Custom firmware base changed to ${selectedBase}`,
-    )
-    pulseControl('custom')
+    handlePowerProfile('custom')
   }
 
   function updateGpuOverclockSetting(
@@ -4246,7 +3903,7 @@ function App() {
               <div className="fan-mode__frame">
                 <div className="fan-mode__header">
                   <span className="eyebrow">Fan Control</span>
-                  <small>Requested: {activeFanProfile} · Last service-accepted mode: {serviceConnected ? liveControlSnapshot?.activeFanProfile ?? 'unknown' : 'unavailable'}</small>
+                  <small role="status">{profileReply.fan || `Requested ${activeFanProfile}`} · Last accepted {serviceConnected ? liveControlSnapshot?.activeFanProfile ?? 'unknown' : 'unavailable'}</small>
                 </div>
 
                 <div className="fan-mode__profiles">
@@ -4433,6 +4090,7 @@ function App() {
               <div className="power-mode__frame">
                 <div className="power-mode__header">
                   <span className="eyebrow">{formatPowerSource(displayedAcPluggedIn)}</span>
+                  <small role="status">{profileReply.power}</small>
                 </div>
 
                 <div className="power-mode__profiles">

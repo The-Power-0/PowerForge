@@ -57,8 +57,7 @@ pub fn build_cpu_thermal_snapshot(
         average_temp_c: low_level
             .average_core_temp_c
             .or(low_level.package_temp_c)
-            .or(firmware.cpu_temp_c)
-            .or(firmware.thermal_zone_temp_c),
+            .or(firmware.cpu_temp_c),
         lowest_core_temp_c: low_level.lowest_core_temp_c,
         highest_core_temp_c: low_level.highest_core_temp_c,
     }

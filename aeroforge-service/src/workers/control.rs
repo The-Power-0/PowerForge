@@ -203,6 +203,7 @@ fn apply_custom_fan_curves_unlocked(
     match fan::apply_custom_fan_curves(paths, request) {
         Ok(applied) => {
             state::persist_fan_apply_success(paths, &applied)?;
+            paths.publish("customReinforce", &serde_json::json!({"pending": true}))?;
             Ok(applied)
         }
         Err(error) => {
@@ -279,7 +280,8 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
     };
 
     // Skip duplicate writes only for recent successful targets with both sensors valid.
-    if snapshot.last_fan_error.is_none() && fan::targets_unchanged(
+    let reinforce = paths.flag("customReinforce", "pending", |v| v.as_bool() == Some(true));
+    if !reinforce && snapshot.last_fan_error.is_none() && fan::targets_unchanged(
         paths, &curves, snapshot.current_cpu_fan_speed_percent,
         snapshot.current_gpu_fan_speed_percent, snapshot.last_fan_applied_at_unix,
     ) { return Ok(()); }
@@ -290,7 +292,10 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
             quiet_success_log: true,
         },
     ) {
-        Ok(applied) => state::persist_fan_apply_success(paths, &applied)?,
+        Ok(applied) => {
+            state::persist_fan_apply_success(paths, &applied)?;
+            if reinforce { paths.publish("customReinforce", &serde_json::json!({"pending": false}))?; }
+        }
         Err(error) => {
             let detail = format!("Periodic custom fan curve refresh failed: {error}");
             let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);

@@ -20,7 +20,7 @@ pub struct BackendState {
     controls: RwLock<ControlSnapshot>,
     telemetry: RwLock<TelemetrySnapshot>,
     config_file: PathBuf,
-    updater: UpdaterStore,
+    updater: std::sync::Arc<UpdaterStore>,
     initialized_from_disk: bool,
 }
 
@@ -44,7 +44,7 @@ impl BackendState {
             controls: RwLock::new(controls),
             telemetry: RwLock::new(telemetry),
             config_file,
-            updater,
+            updater: std::sync::Arc::new(updater),
             initialized_from_disk,
         };
 
@@ -89,6 +89,10 @@ impl BackendState {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn updater_handle(&self) -> std::sync::Arc<UpdaterStore> {
+        self.updater.clone()
     }
 
     pub fn updater(&self) -> &UpdaterStore {

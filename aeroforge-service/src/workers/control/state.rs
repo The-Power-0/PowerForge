@@ -83,7 +83,9 @@ pub fn persist_default_snapshot(
         }
         write_snapshot_atomically(&paths.worker_snapshot("control"), &serde_json::to_string_pretty(&snapshot)?)?;
     }
-    paths.publish("control", &snapshot)
+    paths.publish("control", &snapshot)?;
+    crate::workers::notify_workers();
+    Ok(())
 }
 
 pub fn persist_apply_success(
@@ -224,7 +226,11 @@ fn persist_snapshot(
     if previous.as_ref().map(settings_projection) != Some(settings_projection(&next)) {
         write_snapshot_atomically(&path, &serde_json::to_string_pretty(snapshot)?)?;
     }
-    paths.publish("control", snapshot)
+    let entered_custom = next["activeFanProfile"] == "custom"
+        && !previous.as_ref().is_some_and(|v| v["activeFanProfile"] == "custom");
+    paths.publish("control", snapshot)?;
+    if entered_custom { crate::workers::notify_workers(); }
+    Ok(())
 
 }
 

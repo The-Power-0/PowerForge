@@ -32,8 +32,6 @@ fn query_firmware_sensor_snapshot(
             system_temp_c: to_u8(acer.system_temp_c),
             cpu_fan_rpm: acer.cpu_fan_rpm,
             gpu_fan_rpm: acer.gpu_fan_rpm,
-            supported_sensor_mask: acer.supported_sensors,
-            acer_battery_status_raw: acer.battery_status,
             has_acer_firmware: true,
             has_thermal_zone: false,
         });
@@ -46,8 +44,6 @@ fn query_firmware_sensor_snapshot(
         system_temp_c: None,
         cpu_fan_rpm: None,
         gpu_fan_rpm: None,
-        supported_sensor_mask: None,
-        acer_battery_status_raw: None,
         has_acer_firmware: false,
         has_thermal_zone: false,
     })

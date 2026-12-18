@@ -2,6 +2,14 @@
 
 **Status:** development prototype, not a release, not hardware-validated, not a ready-to-install Windows binary. Do not install on production hardware until a Windows build and safety test pass. The native GitHub fork is The-Power-0/PowerForge.
 
+## Performance branch verification
+
+Run `node --test tests/profile-queue.mjs` with Node 24 and the existing Windows service and desktop checks. On the target laptop, record cold and warm click-to-reply times separately for each preset. Check actual mode, RPM and power policy after rapid alternating clicks and after suspend/resume. Test unavailable service and missing sensor behavior. A service reply alone does not verify a firmware change.
+
+Compare matched idle and CS2 sessions with only one controller installed at a time. Include the service, UI, WebView and child processes in CPU and process-start counts. Compare focused, unfocused and closed windows after 10 seconds of settling. Verify that Auto and Max stop sensor reads and that Custom continues thermal protection. Record frame-time percentiles and temperatures with the same workload and settings for each run.
+
+The following audit describes earlier development. See the README for current defaults.
+
 ## Baseline and attribution
 
 Source: https://github.com/Faxcon/aeroforge-nitrosense-alternative-testing

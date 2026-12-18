@@ -91,8 +91,7 @@ fn send_feature_report(
     request: &[u8; REPORT_LEN],
     read_response: bool,
 ) -> Result<AcerHidWriteResult, Box<dyn std::error::Error + Send + Sync>> {
-    let device_path = find_system_usage_device_path()?;
-    let handle = HidHandle(open_hid_handle(&device_path, GENERIC_READ | GENERIC_WRITE)?);
+    let handle = open_usage_device()?;
 
     let write_ok =
         unsafe { HidD_SetFeature(handle.0, request.as_ptr() as *const _, REPORT_LEN as u32) };
@@ -153,6 +152,30 @@ fn build_request(prefix: [u8; 9]) -> [u8; REPORT_LEN] {
     let mut request = [0u8; REPORT_LEN];
     request[..prefix.len()].copy_from_slice(&prefix);
     request
+}
+
+fn open_usage_device() -> Result<HidHandle, Box<dyn std::error::Error + Send + Sync>> {
+    use std::{sync::Mutex, time::{Duration, Instant}};
+    static PATH: Mutex<Option<String>> = Mutex::new(None);
+    static ABSENT: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut path = PATH.lock().map_err(|_| "HID path lock poisoned")?;
+    let open = |p: &str| open_hid_handle(p, GENERIC_READ | GENERIC_WRITE).map(HidHandle);
+    if let Some(previous) = path.as_deref() {
+        if let Ok(handle) = open(previous) { return Ok(handle); }
+        *path = None;
+    }
+    let mut missing = ABSENT.lock().map_err(|_| "HID retry lock poisoned")?;
+    if missing.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+        return Err("Acer HID interface unavailable on last discovery".into());
+    }
+    let fresh = find_system_usage_device_path().map_err(|error| {
+        *missing = Some(Instant::now());
+        error
+    })?;
+    let handle = open(&fresh)?;
+    *path = Some(fresh);
+    *missing = None;
+    Ok(handle)
 }
 
 fn find_system_usage_device_path() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {

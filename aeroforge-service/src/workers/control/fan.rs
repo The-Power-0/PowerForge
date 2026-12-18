@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::{env, io, thread, time::Duration};
+use std::{env, io, time::Duration};
 
 use crate::{
     paths::{write_log_line, ServicePaths},
@@ -196,9 +196,6 @@ fn apply_custom_wmi_fan_control(
     let mut behavior_results = Vec::new();
     if let Some(behavior_input) = strategy.behavior_input {
         let result = apply_custom_behavior_latch(paths, &strategy, behavior_input, "before")?;
-        if wmi_output_accepted(&result) {
-            thread::sleep(Duration::from_millis(150));
-        }
         behavior_results.push(result);
     }
 
@@ -224,31 +221,8 @@ fn apply_custom_wmi_fan_control(
         return Err(io::Error::other(detail).into());
     }
 
-    let mut speed_results = speed_results;
-    if let Some(behavior_input) = strategy.behavior_input {
-        thread::sleep(Duration::from_millis(150));
-        behavior_results.push(apply_custom_behavior_latch(
-            paths,
-            &strategy,
-            behavior_input,
-            "after",
-        )?);
-        thread::sleep(Duration::from_millis(150));
-        let reinforcement = apply_direct_speed_targets(cpu_speed_percent, gpu_speed_percent)?;
-        if let Some(rejected) = reinforcement
-            .iter()
-            .find(|result| !wmi_output_accepted(result))
-        {
-            let detail = format!(
-                "Custom fan reinforcement target was rejected by AcerGamingFunction {} input {} gmOutput {:?}.",
-                rejected.method, rejected.input, rejected.output
-            );
-            write_log_line(&paths.component_log("control-fan"), "WARN", &detail)?;
-            return Err(io::Error::other(detail).into());
-        }
-        speed_results.extend(reinforcement);
-    }
-
+    // The control worker reasserts the latest targets after the firmware has
+    // settled. Never sleep while holding the fan lock or serving an IPC command.
     let verification = sampled_fan_verification(paths);
     let readback = Some(json!({
         "backend": "acer-gaming-wmi",
@@ -397,7 +371,7 @@ fn build_custom_apply_detail(
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "SetGamingFanBehavior was sent before and after direct speeds by strategy {} with outputs [{}]. {}",
+            "SetGamingFanBehavior was sent before direct speeds by strategy {} with outputs [{}]. {}",
             strategy.id, outputs, strategy.reason
         )
     };

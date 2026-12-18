@@ -11,6 +11,7 @@ pub fn process_request(
     if matches!(&request, PipeRequest::GetPollSnapshot | PipeRequest::GetTelemetrySnapshot
         | PipeRequest::GetDiagnostics) {
         let _ = paths.publish("telemetryDemand", &true);
+        crate::workers::notify_workers();
     }
     match request {
         PipeRequest::GetPollSnapshot => match build_service_status(paths, pipe_path) {
