@@ -59,7 +59,7 @@ pub fn run() {
                 .personal_settings
                 .nvidia_telemetry_enabled;
             app.manage(backend_state);
-            nitro_guard::start();
+            nitro_guard::check()?;
             nitro_key::start(app.handle().clone());
 
             if let Err(error) = service_pipe::ensure_service_running() {

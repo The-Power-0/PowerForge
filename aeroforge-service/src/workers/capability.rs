@@ -58,7 +58,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         notes: vec![
             "Service capabilities are now delivered over the PowerForge named pipe.".into(),
             if acer_wmi_present {
-                "Power-profile application prefers AcerGamingFunction platform-profile misc-setting writes and then writes processor min/max state through Windows powercfg on the active scheme.".into()
+                "Power-profile application prefers AcerGamingFunction platform-profile misc-setting writes and then writes processor min/max state through the Windows power management API on the active scheme.".into()
             } else {
                 "AcerGamingFunction WMI was not detected, so service-owned power and fan controls are unavailable on this machine or in the current session.".into()
             },

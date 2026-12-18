@@ -154,6 +154,7 @@ fn ensure_controller_exclusive() -> Result<(), Box<dyn std::error::Error + Send 
         service::{ServiceAccess, ServiceStartType},
         service_manager::{ServiceManager, ServiceManagerAccess},
     };
+    ensure_no_nitrosense()?;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
     match manager.open_service("AeroForgeService", ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS) {
         Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => Ok(()),
@@ -166,4 +167,11 @@ fn ensure_controller_exclusive() -> Result<(), Box<dyn std::error::Error + Send 
             Ok(())
         }
     }
+}
+
+fn ensure_no_nitrosense() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if crate::workers::gaming::controller_conflict().ok_or("Cannot check controller ownership")? {
+        return Err("Close NitroSense before starting PowerForge".into());
+    }
+    Ok(())
 }

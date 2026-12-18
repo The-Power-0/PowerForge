@@ -15,7 +15,3 @@ pub fn select_system_temp_c(thermal_zone_temp_c: Option<u8>) -> Option<u8> {
 
     Some(zone.saturating_sub(2))
 }
-
-pub fn sanitize_log_message(message: &str) -> String {
-    message.split_whitespace().collect::<Vec<_>>().join(" ")
-}

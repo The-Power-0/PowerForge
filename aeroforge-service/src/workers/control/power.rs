@@ -1,5 +1,4 @@
-use regex::Regex;
-use std::{env, process::Command, sync::OnceLock, thread, time::Duration};
+use std::env;
 
 use crate::{
     paths::{write_log_line, ServicePaths},
@@ -22,17 +21,6 @@ use super::{
     nvidia_power, rapl_power,
 };
 
-const SUB_PROCESSOR: &str = "SUB_PROCESSOR";
-const PROCTHROTTLEMIN: &str = "PROCTHROTTLEMIN";
-const PROCTHROTTLEMAX: &str = "PROCTHROTTLEMAX";
-const SCHEME_CURRENT: &str = "SCHEME_CURRENT";
-
-#[derive(Clone, Copy)]
-enum PowercfgCurrentIndex {
-    Ac,
-    Dc,
-}
-
 pub fn apply_power_profile(
     paths: &ServicePaths,
     request: ApplyPowerProfileRequest,
@@ -41,7 +29,6 @@ pub fn apply_power_profile(
     let custom_base_profile = request.custom_base_profile.clone();
     let processor_state_control_enabled = request.processor_state_control_enabled;
     let processor_state = sanitize_processor_state(request.processor_state)?;
-    let power_before = nvidia_power::read_power_readback(paths);
     let operating_mode = apply_operating_mode(paths, &profile_id, custom_base_profile.as_ref())?;
     let profile_label = profile_label(&profile_id);
 
@@ -61,31 +48,7 @@ pub fn apply_power_profile(
         ),
     )?;
 
-    if processor_state_control_enabled {
-        apply_scheme_value(
-            "setacvalueindex",
-            PROCTHROTTLEMIN,
-            processor_state.min_percent,
-        )?;
-        apply_scheme_value(
-            "setacvalueindex",
-            PROCTHROTTLEMAX,
-            processor_state.max_percent,
-        )?;
-        apply_scheme_value(
-            "setdcvalueindex",
-            PROCTHROTTLEMIN,
-            processor_state.min_percent,
-        )?;
-        apply_scheme_value(
-            "setdcvalueindex",
-            PROCTHROTTLEMAX,
-            processor_state.max_percent,
-        )?;
-        run_powercfg(&["/setactive", SCHEME_CURRENT])?;
-    }
-
-    let readback = read_processor_state_readback()?;
+    let readback = processor_policy::configure(processor_state_control_enabled.then_some(&processor_state))?;
     let drift_detected = processor_state_control_enabled
         && (readback.ac.min_percent != processor_state.min_percent
             || readback.ac.max_percent != processor_state.max_percent
@@ -93,10 +56,6 @@ pub fn apply_power_profile(
             || readback.dc.max_percent != processor_state.max_percent);
     let cpu_power_limit_detail =
         rapl_power::apply_profile_package_limit(paths, &profile_id, custom_base_profile.as_ref());
-
-    thread::sleep(Duration::from_millis(500));
-    let power_after = nvidia_power::read_power_readback(paths);
-    let power_detail = nvidia_power::format_power_limit_delta(&power_before, &power_after);
 
     let processor_detail = if processor_state_control_enabled {
         format!(
@@ -124,8 +83,8 @@ pub fn apply_power_profile(
     };
 
     let detail = format!(
-        "{} {} {} {}",
-        operating_mode.detail, processor_detail, cpu_power_limit_detail, power_detail
+        "{} {} {}",
+        operating_mode.detail, processor_detail, cpu_power_limit_detail
     );
 
     write_log_line(&paths.component_log("control-power"), "INFO", &detail)?;
@@ -593,238 +552,97 @@ fn apply_whisper_mode_detail(
     }
 }
 
-fn apply_scheme_value(
-    action: &str,
-    setting: &str,
-    value: u8,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    run_powercfg(&[
-        &format!("/{action}"),
-        SCHEME_CURRENT,
-        SUB_PROCESSOR,
-        setting,
-        &value.to_string(),
-    ])
-}
+// Native reads and writes avoid up to nine powercfg child processes per profile.
+mod processor_policy {
+    use super::{ProcessorStateReadback, ProcessorStateSettings};
+    use std::{ffi::c_void, io, ptr::{null, null_mut}};
+    use windows_sys::{core::GUID, Win32::Foundation::LocalFree};
 
-fn run_powercfg(arguments: &[&str]) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let output = run_powercfg_output(arguments)?;
+    const PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+    const MIN: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c);
+    const MAX: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
 
-    if output.status.success() {
-        return Ok(());
+    #[link(name = "powrprof")]
+    extern "system" {
+        fn PowerGetActiveScheme(root: *const c_void, scheme: *mut *mut GUID) -> u32;
+        fn PowerSetActiveScheme(root: *const c_void, scheme: *const GUID) -> u32;
+        fn PowerReadACValueIndex(root: *const c_void, scheme: *const GUID, group: *const GUID, key: *const GUID, out: *mut u32) -> u32;
+        fn PowerReadDCValueIndex(root: *const c_void, scheme: *const GUID, group: *const GUID, key: *const GUID, out: *mut u32) -> u32;
+        fn PowerWriteACValueIndex(root: *const c_void, scheme: *const GUID, group: *const GUID, key: *const GUID, value: u32) -> u32;
+        fn PowerWriteDCValueIndex(root: *const c_void, scheme: *const GUID, group: *const GUID, key: *const GUID, value: u32) -> u32;
     }
 
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let detail = if !stderr.is_empty() {
-        stderr
-    } else if !stdout.is_empty() {
-        stdout
-    } else {
-        format!("powercfg exited with status {}", output.status)
-    };
+    fn check(code: u32) -> io::Result<()> {
+        if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) }
+    }
 
-    Err(format!("powercfg {} failed: {}", arguments.join(" "), detail).into())
-}
+    fn active() -> io::Result<GUID> {
+        let mut raw = null_mut();
+        unsafe {
+            check(PowerGetActiveScheme(null(), &mut raw))?;
+            if raw.is_null() { return Err(io::Error::other("Missing active power scheme")); }
+            let guid = *raw;
+            LocalFree(raw.cast());
+            Ok(guid)
+        }
+    }
 
-fn run_powercfg_output(
-    arguments: &[&str],
-) -> Result<std::process::Output, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(Command::new("powercfg").args(arguments).output()?)
-}
-
-fn read_processor_state_readback(
-) -> Result<ProcessorStateReadback, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(ProcessorStateReadback {
-        ac: ProcessorStateSettings {
-            min_percent: query_scheme_value(
-                PROCTHROTTLEMIN,
-                "Current AC Power Setting Index",
-                PowercfgCurrentIndex::Ac,
-            )?,
-            max_percent: query_scheme_value(
-                PROCTHROTTLEMAX,
-                "Current AC Power Setting Index",
-                PowercfgCurrentIndex::Ac,
-            )?,
-        },
-        dc: ProcessorStateSettings {
-            min_percent: query_scheme_value(
-                PROCTHROTTLEMIN,
-                "Current DC Power Setting Index",
-                PowercfgCurrentIndex::Dc,
-            )?,
-            max_percent: query_scheme_value(
-                PROCTHROTTLEMAX,
-                "Current DC Power Setting Index",
-                PowercfgCurrentIndex::Dc,
-            )?,
-        },
-    })
-}
-
-fn query_scheme_value(
-    setting: &str,
-    label: &str,
-    current_index: PowercfgCurrentIndex,
-) -> Result<u8, Box<dyn std::error::Error + Send + Sync>> {
-    let output = run_powercfg_output(&["/q", SCHEME_CURRENT, SUB_PROCESSOR, setting])?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("powercfg exited with status {}", output.status)
+    fn read(scheme: &GUID, ac: bool) -> io::Result<ProcessorStateSettings> {
+        let get = |key: &GUID| -> io::Result<u8> {
+            let mut value = 0;
+            let query = if ac { PowerReadACValueIndex } else { PowerReadDCValueIndex };
+            check(unsafe { query(null(), scheme, &PROCESSOR, key, &mut value) })?;
+            if value > 100 { return Err(io::Error::other("Invalid processor state")); }
+            Ok(value as u8)
         };
-        return Err(format!("powercfg /q {} failed: {}", setting, detail).into());
+        Ok(ProcessorStateSettings { min_percent: get(&MIN)?, max_percent: get(&MAX)? })
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(value) = parse_labeled_powercfg_value(&stdout, setting, label)? {
-        return Ok(value);
+    fn set(scheme: &GUID, ac: bool, key: &GUID, value: u8) -> io::Result<()> {
+        let write = if ac { PowerWriteACValueIndex } else { PowerWriteDCValueIndex };
+        check(unsafe { write(null(), scheme, &PROCESSOR, key, value.into()) })
     }
 
-    if let Some(value) = parse_scoped_powercfg_value(&stdout, setting, current_index)? {
-        return Ok(value);
-    }
-
-    Err(format!(
-        "Could not find {} in powercfg readback for {}. The output did not contain enough numeric indexes for locale-neutral fallback parsing.",
-        label, setting
-    )
-    .into())
-}
-
-fn parse_labeled_powercfg_value(
-    stdout: &str,
-    setting: &str,
-    label: &str,
-) -> Result<Option<u8>, Box<dyn std::error::Error + Send + Sync>> {
-    let regex = current_index_regex();
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.contains(label) {
-            continue;
-        }
-
-        if let Some(captures) = regex.captures(trimmed) {
-            let raw = captures
-                .get(1)
-                .map(|value| value.as_str())
-                .unwrap_or_default();
-            let parsed = u32::from_str_radix(raw, 16)?;
-            return Ok(Some(percent_from_powercfg_hex(parsed, setting)?));
-        }
-    }
-    Ok(None)
-}
-
-fn parse_scoped_powercfg_value(
-    stdout: &str,
-    setting: &str,
-    current_index: PowercfgCurrentIndex,
-) -> Result<Option<u8>, Box<dyn std::error::Error + Send + Sync>> {
-    let regex = current_index_regex();
-    let mut all_values = Vec::new();
-    let mut setting_values = Vec::new();
-    let mut in_target_setting = false;
-
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.contains("Alias GUID:") {
-            if in_target_setting && !setting_values.is_empty() && !trimmed.contains(setting) {
-                break;
+    pub(super) fn configure(target: Option<&ProcessorStateSettings>) -> io::Result<ProcessorStateReadback> {
+        let scheme = active()?;
+        let current = ProcessorStateReadback { ac: read(&scheme, true)?, dc: read(&scheme, false)? };
+        let Some(target) = target else { return Ok(current) };
+        let mut changed = Vec::new();
+        let result = (|| -> io::Result<()> {
+            for (ac, old) in [(true, &current.ac), (false, &current.dc)] {
+                for (key, previous, next) in [
+                    (&MIN, old.min_percent, target.min_percent),
+                    (&MAX, old.max_percent, target.max_percent),
+                ] {
+                    if previous != next {
+                        set(&scheme, ac, key, next)?;
+                        changed.push((ac, *key, previous));
+                    }
+                }
             }
-            if trimmed.contains(setting) {
-                in_target_setting = true;
-                setting_values.clear();
-                continue;
+            if !changed.is_empty() {
+                let now = active()?;
+                if (now.data1, now.data2, now.data3, now.data4)
+                    != (scheme.data1, scheme.data2, scheme.data3, scheme.data4) {
+                    return Err(io::Error::other("Active scheme changed during profile apply"));
+                }
+                check(unsafe { PowerSetActiveScheme(null(), &scheme) })?;
             }
-        }
-
-        if in_target_setting && trimmed.is_empty() && !setting_values.is_empty() {
-            break;
-        }
-
-        for captures in regex.captures_iter(trimmed) {
-            let raw = captures
-                .get(1)
-                .map(|value| value.as_str())
-                .unwrap_or_default();
-            let parsed = u32::from_str_radix(raw, 16)?;
-            all_values.push(parsed);
-            if in_target_setting {
-                setting_values.push(parsed);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for (ac, key, old) in changed.into_iter().rev() {
+                let _ = set(&scheme, ac, &key, old);
             }
+            return Err(error);
         }
-    }
-
-    let values = if setting_values.len() >= 2 {
-        &setting_values
-    } else {
-        &all_values
-    };
-    if values.len() < 2 {
-        return Ok(None);
-    }
-
-    let parsed = match current_index {
-        PowercfgCurrentIndex::Ac => values[values.len() - 2],
-        PowercfgCurrentIndex::Dc => values[values.len() - 1],
-    };
-    Ok(Some(percent_from_powercfg_hex(parsed, setting)?))
-}
-
-fn percent_from_powercfg_hex(
-    parsed: u32,
-    setting: &str,
-) -> Result<u8, Box<dyn std::error::Error + Send + Sync>> {
-    u8::try_from(parsed)
-        .map_err(|_| format!("Readback value {} for {} exceeds u8 range", parsed, setting).into())
-}
-
-fn current_index_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| Regex::new(r"0x([0-9A-Fa-f]+)").expect("valid powercfg regex"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_localized_processor_state_indexes() {
-        let output = r#"
-    GUID de Configuração de Energia: 893dee8e-2bef-41e0-89c6-b55d0929964c  (Estado de desempenho mínimo)
-      Alias GUID: PROCTHROTTLEMIN
-      Configuração Mínima Possível: 0x00000000
-      Configuração Máxima Possível: 0x00000064
-      Incremento de Configurações Possíveis: 0x00000001
-      Unidades de Configurações Possíveis: %
-    Índice de Configurações de Correntes Alternadas Atuais: 0x00000023
-    Índice de Configurações de Correntes Contínuas Atuais: 0x0000002D
-"#;
-
-        assert_eq!(
-            parse_scoped_powercfg_value(output, PROCTHROTTLEMIN, PowercfgCurrentIndex::Ac).unwrap(),
-            Some(35)
-        );
-        assert_eq!(
-            parse_scoped_powercfg_value(output, PROCTHROTTLEMIN, PowercfgCurrentIndex::Dc).unwrap(),
-            Some(45)
-        );
+        if changed.is_empty() { return Ok(current); }
+        Ok(ProcessorStateReadback { ac: read(&scheme, true)?, dc: read(&scheme, false)? })
     }
 
     #[test]
-    fn keeps_english_label_fast_path() {
-        let output = "Current AC Power Setting Index: 0x00000058";
-        assert_eq!(
-            parse_labeled_powercfg_value(output, PROCTHROTTLEMAX, "Current AC Power Setting Index")
-                .unwrap(),
-            Some(88)
-        );
+    fn read_only_active_scheme() {
+        let state = configure(None).unwrap();
+        assert!(state.ac.max_percent <= 100 && state.dc.max_percent <= 100);
     }
 }

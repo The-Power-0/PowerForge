@@ -1,6 +1,6 @@
 mod capability;
 mod control;
-mod gaming;
+pub(crate) mod gaming;
 mod ipc;
 mod lowlevel;
 mod persistence;
@@ -343,7 +343,14 @@ fn persist_supervisor_snapshot(
     Ok(())
 }
 
+static STOP_WAKE: std::sync::Condvar = std::sync::Condvar::new();
+static WAIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn wake_ipc_listener() {
+    {
+        let _guard = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        STOP_WAKE.notify_all();
+    }
     ipc::wake_listener();
 }
 
@@ -379,18 +386,8 @@ pub fn run_periodic_worker(
 }
 
 pub fn sleep_until_next_tick(interval: Duration, stop_flag: &Arc<AtomicBool>) {
-    let slice = Duration::from_millis(250);
-    let mut remaining = interval;
-
-    while remaining > Duration::ZERO {
-        if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
-            break;
-        }
-
-        let sleep_for = remaining.min(slice);
-        thread::sleep(sleep_for);
-        remaining = remaining.saturating_sub(sleep_for);
-    }
+    let guard = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    drop(STOP_WAKE.wait_timeout_while(guard, interval, |_| !stop_flag.load(Ordering::SeqCst)));
 }
 
 pub fn unix_timestamp() -> u64 {

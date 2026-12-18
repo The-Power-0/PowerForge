@@ -1,6 +1,5 @@
 #[cfg(windows)]
 use std::{
-    collections::HashSet,
     env,
     fs::OpenOptions,
     io::Write,
@@ -34,10 +33,8 @@ use windows_sys::Win32::{
     },
     UI::{
         Input::{
-            GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList,
-            RegisterRawInputDevices, RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER,
-            RIDEV_INPUTSINK, RIDI_DEVICEINFO, RID_DEVICE_INFO, RID_INPUT, RIM_TYPEHID,
-            RIM_TYPEKEYBOARD,
+            GetRawInputData, RegisterRawInputDevices, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+            RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RAWKEYBOARD,
         },
         WindowsAndMessaging::{
             BringWindowToTop, CreateWindowExW, DefWindowProcW, DispatchMessageW,
@@ -313,10 +310,11 @@ fn run_raw_input_loop(
         return Err(std::io::Error::last_os_error().into());
     }
 
-    let devices = build_raw_input_registrations(hwnd, &log_path);
-    if devices.is_empty() {
-        return Err("no raw-input devices were available to register".into());
-    }
+    // Only keyboard packets can match the Nitro key. Do not subscribe to gamepads,
+    // vendor-specific collections or high-rate pointing devices.
+    let devices = [RAWINPUTDEVICE {
+        usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd,
+    }];
 
     let registered = unsafe {
         RegisterRawInputDevices(
@@ -347,102 +345,6 @@ fn run_raw_input_loop(
     }
 
     Ok(())
-}
-
-#[cfg(windows)]
-fn build_raw_input_registrations(hwnd: SysHwnd, log_path: &Option<PathBuf>) -> Vec<RAWINPUTDEVICE> {
-    let mut devices = Vec::new();
-    let mut seen = HashSet::<(u16, u16)>::new();
-
-    add_registration(&mut devices, &mut seen, 0x01, 0x06, hwnd);
-    add_registration(&mut devices, &mut seen, 0x0c, 0x01, hwnd);
-
-    let mut count = 0u32;
-    let list_item_size = size_of::<RAWINPUTDEVICELIST>() as u32;
-    let first_result =
-        unsafe { GetRawInputDeviceList(std::ptr::null_mut(), &mut count, list_item_size) };
-    if first_result == u32::MAX || count == 0 {
-        write_listener_log(
-            log_path,
-            "raw-input device enumeration unavailable; using generic registrations",
-        );
-        return devices;
-    }
-
-    let mut raw_devices = vec![RAWINPUTDEVICELIST::default(); count as usize];
-    let list_result =
-        unsafe { GetRawInputDeviceList(raw_devices.as_mut_ptr(), &mut count, list_item_size) };
-    if list_result == u32::MAX {
-        write_listener_log(
-            log_path,
-            "raw-input device list read failed; using generic registrations",
-        );
-        return devices;
-    }
-
-    for raw_device in raw_devices.into_iter().take(list_result as usize) {
-        if raw_device.dwType == RIM_TYPEKEYBOARD {
-            add_registration(&mut devices, &mut seen, 0x01, 0x06, hwnd);
-            continue;
-        }
-
-        if raw_device.dwType != RIM_TYPEHID {
-            continue;
-        }
-
-        let Some(info) = read_raw_input_device_info(raw_device.hDevice) else {
-            continue;
-        };
-        let hid = unsafe { info.Anonymous.hid };
-        if hid.usUsagePage != 0 && hid.usUsage != 0 {
-            add_registration(&mut devices, &mut seen, hid.usUsagePage, hid.usUsage, hwnd);
-        }
-    }
-
-    devices
-}
-
-#[cfg(windows)]
-fn add_registration(
-    devices: &mut Vec<RAWINPUTDEVICE>,
-    seen: &mut HashSet<(u16, u16)>,
-    usage_page: u16,
-    usage: u16,
-    hwnd: SysHwnd,
-) {
-    if !seen.insert((usage_page, usage)) {
-        return;
-    }
-
-    devices.push(RAWINPUTDEVICE {
-        usUsagePage: usage_page,
-        usUsage: usage,
-        dwFlags: RIDEV_INPUTSINK,
-        hwndTarget: hwnd,
-    });
-}
-
-#[cfg(windows)]
-fn read_raw_input_device_info(
-    handle: windows_sys::Win32::Foundation::HANDLE,
-) -> Option<RID_DEVICE_INFO> {
-    let mut info = RID_DEVICE_INFO::default();
-    info.cbSize = size_of::<RID_DEVICE_INFO>() as u32;
-    let mut info_size = info.cbSize;
-    let result = unsafe {
-        GetRawInputDeviceInfoW(
-            handle,
-            RIDI_DEVICEINFO,
-            (&mut info as *mut RID_DEVICE_INFO).cast(),
-            &mut info_size,
-        )
-    };
-
-    if result == u32::MAX {
-        None
-    } else {
-        Some(info)
-    }
 }
 
 #[cfg(windows)]
@@ -519,37 +421,15 @@ fn restore_native_window_to_foreground(hwnd: SysHwnd) -> String {
 
 #[cfg(windows)]
 fn handle_raw_input(lparam: LPARAM) {
-    let mut raw_size = 0u32;
-    let header_size = size_of::<RAWINPUTHEADER>() as u32;
-    let first_result = unsafe {
-        GetRawInputData(
-            lparam as _,
-            RID_INPUT,
-            std::ptr::null_mut(),
-            &mut raw_size,
-            header_size,
-        )
+    // A keyboard packet has a fixed size. Use a suitably aligned stack buffer.
+    let mut raw_input: RAWINPUT = unsafe { std::mem::zeroed() };
+    let mut capacity = size_of::<RAWINPUT>() as u32;
+    let read = unsafe {
+        GetRawInputData(lparam as _, RID_INPUT, (&mut raw_input as *mut RAWINPUT).cast(),
+            &mut capacity, size_of::<RAWINPUTHEADER>() as u32)
     };
-    if first_result == u32::MAX || raw_size == 0 {
-        return;
-    }
-
-    let mut buffer = vec![0u8; raw_size as usize];
-    let read_result = unsafe {
-        GetRawInputData(
-            lparam as _,
-            RID_INPUT,
-            buffer.as_mut_ptr().cast(),
-            &mut raw_size,
-            header_size,
-        )
-    };
-    if read_result == u32::MAX {
-        return;
-    }
-
-    let raw_input = unsafe { &*(buffer.as_ptr() as *const RAWINPUT) };
-    if raw_input.header.dwType != RIM_TYPEKEYBOARD {
+    if read == u32::MAX || (read as usize) < size_of::<RAWINPUTHEADER>() + size_of::<RAWKEYBOARD>()
+        || raw_input.header.dwType != RIM_TYPEKEYBOARD {
         return;
     }
 

@@ -227,3 +227,13 @@ mod tests {
         assert!(fresh().live("supervisor").is_err());
     }
 }
+
+#[cfg(test)]
+impl ServicePaths {
+    pub(crate) fn test_store() -> Self {
+        Self {
+            state_dir: PathBuf::new(), logs_dir: PathBuf::new(),
+            live: Arc::default(), timings: Arc::default(), started: Instant::now(),
+        }
+    }
+}

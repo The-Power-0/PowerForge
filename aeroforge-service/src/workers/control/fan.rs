@@ -711,3 +711,27 @@ fn interpolate_curve_speed(points: &[FanCurvePoint], temp_c: u8) -> u8 {
 
     points.last().map(|point| point.speed_percent).unwrap_or(60)
 }
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+
+    #[test]
+    fn only_skip_recent_equal_targets_with_both_sensors() {
+        let paths = ServicePaths::test_store();
+        let curve = vec![FanCurvePoint { temp_c: 30, speed_percent: 40 },
+                         FanCurvePoint { temp_c: 90, speed_percent: 100 }];
+        let curves = FanCurveSet { cpu: curve.clone(), gpu: curve };
+        let now = unix_timestamp();
+        let same = |timestamp| targets_unchanged(&paths, &curves, Some(70), Some(70), Some(timestamp));
+        assert!(!same(now));
+        paths.publish("telemetry", &json!({"cpuTempC":60,"gpuTempC":60})).unwrap();
+        assert!(same(now));
+        assert!(!same(now - 5));
+        assert!(!same(now + 60));
+        for (cpu, gpu) in [(61, 60), (60, 61), (0, 60), (60, 0)] {
+            paths.publish("telemetry", &json!({"cpuTempC":cpu,"gpuTempC":gpu})).unwrap();
+            assert!(!same(now));
+        }
+    }
+}

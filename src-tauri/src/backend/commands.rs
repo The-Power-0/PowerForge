@@ -140,17 +140,19 @@ pub fn append_performance_log(
 
     rotate_performance_log_if_needed(&path).map_err(|error| error.to_string())?;
 
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
         .map_err(|error| error.to_string())?;
 
+    let mut file = io::BufWriter::new(file);
     for event in events.into_iter().take(128) {
         serde_json::to_writer(&mut file, &event).map_err(|error| error.to_string())?;
         writeln!(file).map_err(|error| error.to_string())?;
     }
 
+    file.flush().map_err(|error| error.to_string())?;
     Ok(path.display().to_string())
 }
 

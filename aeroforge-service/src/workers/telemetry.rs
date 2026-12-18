@@ -41,7 +41,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
     if !gaming::sample_hardware(paths) { return Ok(()); }
     let heartbeat = system::next_heartbeat();
     let power = power::read_power_snapshot().unwrap_or_default();
-    let cpu_usage = cpu::read_cpu_usage_percent().unwrap_or(0);
+    let cpu_usage = if gaming::demand(paths) { cpu::read_cpu_usage_percent().unwrap_or(0) } else { 0 };
     let cpu_clock_mhz = if gaming::demand(paths) { cpu::read_cpu_clock_mhz() } else { 0 };
     let firmware = firmware::read_firmware_sensors();
     let acer_hid_status = if firmware.cpu_temp_c.is_none() || firmware.cpu_fan_rpm.is_none()
@@ -83,12 +83,12 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         cpu_pl2_w: low_level.package_pl2_w,
         cpu_pl2_enabled: low_level.package_pl2_enabled,
         cpu_power_limit_locked: low_level.package_power_limit_locked,
-        cpu_name: hardware_identity.cpu_name.clone(),
-        cpu_brand: hardware_identity.cpu_brand.clone(),
-        gpu_name: hardware_identity.gpu_name.clone(),
-        gpu_brand: hardware_identity.gpu_brand.clone(),
-        system_vendor: hardware_identity.system_vendor.clone(),
-        system_model: hardware_identity.system_model.clone(),
+        cpu_name: hardware_identity.cpu_name,
+        cpu_brand: hardware_identity.cpu_brand,
+        gpu_name: hardware_identity.gpu_name,
+        gpu_brand: hardware_identity.gpu_brand,
+        system_vendor: hardware_identity.system_vendor,
+        system_model: hardware_identity.system_model,
         cpu_clock_mhz,
         gpu_clock_mhz: gpu.clock_mhz.unwrap_or(0),
         cpu_fan_rpm: acer_hid_status
@@ -178,4 +178,36 @@ fn read_low_level_snapshot(
     Ok(serde_json::from_value::<LowLevelSnapshot>(
         paths.live_fresh("lowlevel", std::time::Duration::from_secs(5))?
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_dashboard_does_not_sample_or_publish_auto_fan_telemetry() {
+        let paths = ServicePaths::test_store();
+        paths.publish("control", &serde_json::json!({
+            "activeFanProfile":"auto", "nvidiaTelemetryEnabled":true
+        })).unwrap();
+        for _ in 0..1000 {
+            tick(&paths).unwrap();
+            gpu_tick(&paths).unwrap();
+        }
+        assert!(paths.live("telemetry").is_err());
+        assert!(paths.live("gpuCache").is_err());
+    }
+
+    #[test]
+    fn polling_backends_cannot_start_external_commands() {
+        for source in [
+            include_str!("telemetry/cpu.rs"), include_str!("telemetry/firmware.rs"),
+            include_str!("telemetry/gpu.rs"), include_str!("telemetry/hardware_identity.rs"),
+            include_str!("control/acer_wmi.rs"), include_str!("control/fan.rs"),
+            include_str!("control/power.rs"), include_str!("capability/probes.rs"),
+        ] {
+            assert!(!source.contains("Command::new"));
+            assert!(!source.contains("TH32CS_SNAPMODULE"));
+        }
+    }
 }

@@ -71,6 +71,8 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
         let detection = match config.mode {
             Mode::Off => Some(false),
             Mode::On => Some(true),
+            // Closed dashboards in firmware-controlled modes already pause sampling.
+            Mode::Auto if !sample_hardware(&paths) => Some(false),
             Mode::Auto => game_running(&config.games),
         };
         active = detection.unwrap_or(active);
@@ -111,4 +113,40 @@ pub fn sample_hardware(paths: &ServicePaths) -> bool {
 
 pub fn reduced_polling(paths: &ServicePaths) -> bool {
     active(paths) && !custom(paths)
+}
+
+pub(crate) fn controller_conflict() -> Option<bool> {
+    game_running(&["nitrosense.exe".into(), "nitrosenselauncher.exe".into(), "nitrosenseservice.exe".into()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dashboard_demand_and_custom_cooling_are_independent() {
+        let paths = ServicePaths::test_store();
+        paths.publish("gaming", &json!({"active": true})).unwrap();
+        for profile in ["auto", "max"] {
+            paths.publish("control", &json!({"activeFanProfile": profile})).unwrap();
+            assert!(!sample_hardware(&paths));
+            assert!(reduced_polling(&paths));
+        }
+        paths.publish("control", &json!({"activeFanProfile":"custom"})).unwrap();
+        assert!(sample_hardware(&paths));
+        assert!(!reduced_polling(&paths));
+        paths.publish("control", &json!({"activeFanProfile":"auto"})).unwrap();
+        paths.publish("telemetryDemand", &true).unwrap();
+        assert!(sample_hardware(&paths));
+        assert!(!paths.recent("telemetryDemand", Duration::ZERO));
+    }
+
+    #[test]
+    fn default_detects_cs2_and_preserves_explicit_off() {
+        assert!(Config::default().mode == Mode::Auto);
+        assert_eq!(Config::default().games, vec!["cs2.exe"]);
+        let config: Config = serde_json::from_str(r#"{"mode":"off"}"#).unwrap();
+        assert!(config.mode == Mode::Off);
+    }
 }
