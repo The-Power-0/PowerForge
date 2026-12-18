@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
-    "build": "tsc -b && vite build",
+    "brand": "node scripts/brand.mjs --generate",
+    "build": "node scripts/brand.mjs && tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
     "tauri:dev": "tauri dev",

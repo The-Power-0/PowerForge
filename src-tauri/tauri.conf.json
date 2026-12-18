@@ -44,6 +44,9 @@
       "nsis": {
         "installMode": "perMachine",
         "minimumWebview2Version": "124.0.2478.67",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "icons/sidebar.bmp",
         "installerHooks": "installer-hooks.nsh"
       }
     },

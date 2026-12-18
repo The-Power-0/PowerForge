@@ -7,7 +7,7 @@ import {
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import './App.css'
 import { createProfileQueue } from './lib/profileQueue'
-import powerforgeMark from './assets/powerforge-mark.svg'
+import powerforgeMark from '../assets/brand/powerforge-icon.svg'
 import powerforgeWordmark from './assets/powerforge-wordmark.svg'
 import {
   applyAutoRefreshRate,
@@ -3681,7 +3681,7 @@ function App() {
               <img src={powerforgeMark} alt="" aria-hidden="true" />
             </div>
             <div className="topbar__brand-copy">
-              <strong>PowerForge</strong>
+              <strong><img className="topbar__wordmark" src={powerforgeWordmark} alt="PowerForge" /></strong>
               <span className="brand-subtitle">Control Center</span>
             </div>
           </div>
