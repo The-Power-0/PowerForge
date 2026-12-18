@@ -9,7 +9,7 @@ use crate::{
 };
 
 const WORKER_NAME: &str = "persistence-worker";
-const SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+const SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
 pub fn registration() -> WorkerRegistration {
     WorkerRegistration::new(WORKER_NAME, run)

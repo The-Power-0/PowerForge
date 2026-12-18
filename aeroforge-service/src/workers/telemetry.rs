@@ -1,9 +1,9 @@
 mod acer_hid_status;
-mod cache;
+use super::gaming;
 mod cpu;
 mod firmware;
 mod gpu;
-mod hardware_identity;
+pub(super) mod hardware_identity;
 mod models;
 mod power;
 mod system;
@@ -29,7 +29,7 @@ fn run(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     run_periodic_worker(
         "telemetry-worker",
-        std::time::Duration::from_millis(333),
+        std::time::Duration::from_secs(1),
         paths,
         stop_flag,
         event_tx,
@@ -38,14 +38,18 @@ fn run(
 }
 
 fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if !gaming::sample_hardware(paths) { return Ok(()); }
     let heartbeat = system::next_heartbeat();
     let power = power::read_power_snapshot().unwrap_or_default();
     let cpu_usage = cpu::read_cpu_usage_percent().unwrap_or(0);
-    let cpu_clock_mhz = cpu::read_cpu_clock_mhz(paths);
-    let firmware = firmware::read_firmware_sensors(paths);
-    let acer_hid_status = acer_hid_status::read_status_snapshot();
+    let cpu_clock_mhz = if gaming::demand(paths) { cpu::read_cpu_clock_mhz() } else { 0 };
+    let firmware = firmware::read_firmware_sensors();
+    let acer_hid_status = if firmware.cpu_temp_c.is_none() || firmware.cpu_fan_rpm.is_none()
+        || firmware.gpu_fan_rpm.is_none() || firmware.system_temp_c.is_none() {
+        acer_hid_status::read_status_snapshot()
+    } else { models::AcerHidStatusSnapshot::default() };
     let gpu = read_gpu_snapshot(paths);
-    let hardware_identity = hardware_identity::read_hardware_identity(paths);
+    let hardware_identity = hardware_identity::read_hardware_identity();
     let low_level = read_low_level_snapshot(paths).unwrap_or_default();
     let cpu_thermal = cpu::build_cpu_thermal_snapshot(&low_level, &firmware);
 
@@ -123,10 +127,19 @@ pub fn gpu_registration() -> WorkerRegistration {
 }
 
 fn gpu_tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if !gaming::sample_hardware(paths) { return Ok(()); }
     let enabled = nvidia_telemetry_enabled(paths);
     // Never let an optional driver call stall firmware temperatures or fan refresh.
-    let snapshot = if enabled { gpu::read_gpu_snapshot(paths) } else { models::GpuSnapshot::default() };
-    let status = if !enabled { "disabled" } else if snapshot.temp_c.is_some() || snapshot.usage_percent.is_some() {
+    let custom = gaming::custom(paths);
+    let allowed = custom || (!gaming::active(paths) &&
+        power::read_power_snapshot().is_ok_and(|p| p.ac_plugged_in));
+    let snapshot = if enabled && allowed && !paths.recent("gpuFailed", std::time::Duration::from_secs(30)) {
+        gpu::read_gpu_snapshot().unwrap_or_else(|_| {
+            let _ = paths.publish("gpuFailed", &true);
+            models::GpuSnapshot::default()
+        })
+    } else { models::GpuSnapshot::default() };
+    let status = if !enabled { "disabled" } else if !allowed { "paused" } else if snapshot.temp_c.is_some() || snapshot.usage_percent.is_some() {
         "sampled"
     } else { "idle-or-unavailable" };
     paths.publish("gpuCache", &snapshot)?;
@@ -134,13 +147,7 @@ fn gpu_tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send
 }
 
 fn nvidia_telemetry_enabled(paths: &ServicePaths) -> bool {
-    let enabled = paths.live("control").ok()
-        .and_then(|snapshot| {
-            snapshot
-                .get("nvidiaTelemetryEnabled")
-                .and_then(|value| value.as_bool())
-        })
-        .unwrap_or(false);
+    let enabled = paths.flag("control", "nvidiaTelemetryEnabled", |v| v.as_bool() == Some(true));
 
     log_nvidia_telemetry_state(paths, enabled);
     enabled
@@ -160,7 +167,7 @@ fn log_nvidia_telemetry_state(paths: &ServicePaths, enabled: bool) {
     let detail = if enabled {
         "NVIDIA telemetry polling is enabled."
     } else {
-        "NVIDIA telemetry polling is disabled; skipping NVML and nvidia-smi reads."
+        "NVIDIA telemetry polling is disabled; skipping NVML reads."
     };
     let _ = write_log_line(&paths.component_log("telemetry-nvidia-gpu"), "INFO", detail);
 }

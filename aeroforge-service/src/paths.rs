@@ -85,6 +85,18 @@ impl ServicePaths {
         Ok(())
     }
 
+    // Read individual flags without cloning curves, readbacks or other JSON.
+    pub fn flag(&self, name: &str, key: &str, test: impl FnOnce(&serde_json::Value) -> bool) -> bool {
+        self.live.read().ok().and_then(|state| {
+            let (_, value) = state.get(name)?;
+            value.get(key).map(test)
+        }).unwrap_or(false)
+    }
+
+    pub fn recent(&self, name: &str, age: std::time::Duration) -> bool {
+        self.live.read().is_ok_and(|state| state.get(name).is_some_and(|(at, _)| at.elapsed() < age))
+    }
+
     pub fn live(&self, name: &str)
         -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
         self.live.read().map_err(|_| "Live snapshot lock poisoned")?

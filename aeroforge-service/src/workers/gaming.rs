@@ -18,7 +18,7 @@ enum Mode { #[default] Off, Auto, On }
 #[serde(default, deny_unknown_fields)]
 struct Config { mode: Mode, games: Vec<String> }
 impl Default for Config {
-    fn default() -> Self { Self { mode: Mode::Off, games: vec!["cs2.exe".into()] } }
+    fn default() -> Self { Self { mode: Mode::Auto, games: vec!["cs2.exe".into()] } }
 }
 
 fn load(paths: &ServicePaths) -> Config {
@@ -43,9 +43,15 @@ fn game_running(games: &[String]) -> Option<bool> {
         let mut result = Process32FirstW(handle, &mut entry);
         if result == 0 { CloseHandle(handle); return None; }
         while result != 0 {
-            let name = String::from_utf16_lossy(&entry.szExeFile);
-            let name = name.trim_end_matches('\0').to_ascii_lowercase();
-            if games.iter().any(|g| g == &name) { found = true; break; }
+            let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = &entry.szExeFile[..end];
+            if games.iter().any(|g| {
+                if g.is_ascii() {
+                    g.len() == end && g.bytes().zip(name).all(|(c, &unit)| unit < 128 && c.eq_ignore_ascii_case(&(unit as u8)))
+                } else {
+                    g == &String::from_utf16_lossy(name).to_ascii_lowercase()
+                }
+            }) { found = true; break; }
             result = Process32NextW(handle, &mut entry);
         }
         CloseHandle(handle);
@@ -87,8 +93,22 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
     Ok(())
 }
 
-// Never slow safety-relevant custom fan monitoring; no mode writes are made here.
+pub fn custom(paths: &ServicePaths) -> bool {
+    paths.flag("control", "activeFanProfile", |v| v.as_str() == Some("custom"))
+}
+
+pub fn active(paths: &ServicePaths) -> bool {
+    paths.flag("gaming", "active", |v| v.as_bool() == Some(true))
+}
+
+pub fn demand(paths: &ServicePaths) -> bool {
+    paths.recent("telemetryDemand", Duration::from_secs(6))
+}
+
+pub fn sample_hardware(paths: &ServicePaths) -> bool {
+    custom(paths) || demand(paths)
+}
+
 pub fn reduced_polling(paths: &ServicePaths) -> bool {
-    let active = paths.live("gaming").ok().and_then(|s| s.get("active").and_then(|v| v.as_bool())).unwrap_or(false);
-    active && paths.live("control").ok().and_then(|s| s.get("activeFanProfile").and_then(|v| v.as_str()).map(|s| matches!(s, "auto" | "max"))).unwrap_or(false)
+    active(paths) && !custom(paths)
 }

@@ -1,21 +1,8 @@
-use std::{
-    os::windows::process::CommandExt,
-    sync::{Arc, Mutex, OnceLock},
-    time::Instant,
-};
-
+use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::FILETIME;
-
-use super::{
-    cache::{refresh_cached_value, RefreshState},
-    models::{CpuThermalSnapshot, FirmwareSensorSnapshot, LowLevelSnapshot},
-};
-use crate::paths::ServicePaths;
+use super::models::{CpuThermalSnapshot, FirmwareSensorSnapshot, LowLevelSnapshot};
 
 static CPU_USAGE_SAMPLER: OnceLock<Mutex<CpuUsageSampler>> = OnceLock::new();
-static CPU_CLOCK_CACHE: OnceLock<Arc<Mutex<CpuClockCache>>> = OnceLock::new();
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 extern "system" {
     fn GetSystemTimes(
         lp_idle_time: *mut FILETIME,
@@ -33,39 +20,6 @@ struct CpuTimes {
 
 struct CpuUsageSampler {
     last: Option<CpuTimes>,
-}
-
-struct CpuClockCache {
-    last_refresh: Option<Instant>,
-    value_mhz: u16,
-    refresh_in_flight: bool,
-    last_error: Option<String>,
-}
-
-impl RefreshState for CpuClockCache {
-    fn last_refresh(&self) -> Option<Instant> {
-        self.last_refresh
-    }
-
-    fn set_last_refresh(&mut self, value: Option<Instant>) {
-        self.last_refresh = value;
-    }
-
-    fn refresh_in_flight(&self) -> bool {
-        self.refresh_in_flight
-    }
-
-    fn set_refresh_in_flight(&mut self, value: bool) {
-        self.refresh_in_flight = value;
-    }
-
-    fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
-    }
-
-    fn set_last_error(&mut self, value: Option<String>) {
-        self.last_error = value;
-    }
 }
 
 pub fn read_cpu_usage_percent() -> Result<u8, Box<dyn std::error::Error + Send + Sync>> {
@@ -93,40 +47,6 @@ pub fn read_cpu_usage_percent() -> Result<u8, Box<dyn std::error::Error + Send +
 
     guard.last = Some(current);
     Ok(usage)
-}
-
-pub fn read_cpu_clock_mhz(paths: &ServicePaths) -> u16 {
-    let cache = CPU_CLOCK_CACHE
-        .get_or_init(|| {
-            Arc::new(Mutex::new(CpuClockCache {
-                last_refresh: None,
-                value_mhz: 0,
-                refresh_in_flight: false,
-                last_error: None,
-            }))
-        })
-        .clone();
-
-    let value = refresh_cached_value(
-        paths,
-        "telemetry-cpu-clock",
-        &cache,
-        std::time::Duration::from_secs(10),
-        |state| state.last_refresh().is_none(),
-        query_cpu_clock_mhz,
-        |state, result| {
-            if let Ok(value) = result {
-                state.value_mhz = *value;
-            }
-        },
-        |state| state.value_mhz,
-    );
-
-    if value == 0 {
-        2646
-    } else {
-        value
-    }
 }
 
 pub fn build_cpu_thermal_snapshot(
@@ -161,25 +81,38 @@ fn read_cpu_times() -> Result<CpuTimes, Box<dyn std::error::Error + Send + Sync>
     })
 }
 
-fn query_cpu_clock_mhz() -> Result<u16, Box<dyn std::error::Error + Send + Sync>> {
-    let output = std::process::Command::new("powershell")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "-NoProfile",
-            "-Command",
-            "$cores = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\\d+,\\d+$' }; if ($cores) { $effective = $cores | ForEach-Object { ([double]$_.ProcessorFrequency) * (([double]$_.PercentProcessorPerformance) / 100.0) } | Measure-Object -Average; [int][math]::Round($effective.Average) } else { $total = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1; if ($total) { [int][math]::Round(([double]$total.ProcessorFrequency) * (([double]$total.PercentProcessorPerformance) / 100.0)) } else { Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty CurrentClockSpeed } }",
-        ])
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("PowerShell CPU clock query failed: {stderr}").into());
-    }
-
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(value.parse::<u16>().unwrap_or(0))
-}
-
 fn filetime_to_u64(value: FILETIME) -> u64 {
     ((value.dwHighDateTime as u64) << 32) | value.dwLowDateTime as u64
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct ProcessorPower {
+    number: u32,
+    max_mhz: u32,
+    current_mhz: u32,
+    limit: u32,
+    max_idle: u32,
+    current_idle: u32,
+}
+
+#[link(name = "powrprof")]
+extern "system" {
+    fn CallNtPowerInformation(level: u32, input: *mut std::ffi::c_void, input_len: u32,
+        output: *mut std::ffi::c_void, output_len: u32) -> i32;
+}
+
+// OS-reported current MHz, averaged across logical processors. Zero means unavailable.
+pub fn read_cpu_clock_mhz() -> u16 {
+    let mut data = [ProcessorPower::default(); 256];
+    let status = unsafe { CallNtPowerInformation(11, std::ptr::null_mut(), 0,
+        data.as_mut_ptr().cast(), std::mem::size_of_val(&data) as u32) };
+    if status != 0 { return 0; }
+    let mut sum = 0u64;
+    let mut n = 0;
+    for core in data.iter().filter(|p| p.current_mhz != 0) {
+        sum += u64::from(core.current_mhz);
+        n += 1;
+    }
+    sum.checked_div(n).and_then(|mhz| u16::try_from(mhz).ok()).unwrap_or(0)
 }

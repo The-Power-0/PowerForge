@@ -38,6 +38,10 @@ fn run(
     let mut sampler = LowLevelSampler::new();
 
     while !stop_flag.load(Ordering::SeqCst) {
+        if !super::gaming::sample_hardware(&paths) {
+            sleep_until_next_tick(Duration::from_secs(1), &stop_flag);
+            continue;
+        }
         let started = Instant::now();
         let result = sampler.sample(&paths);
         paths.record_timing(WORKER_NAME, started.elapsed());

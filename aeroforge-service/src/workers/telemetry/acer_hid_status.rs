@@ -81,6 +81,14 @@ fn get_or_find_device_path() -> Result<String, Box<dyn std::error::Error + Send 
         }
     }
 
+    // A missing device used to trigger a complete SetupAPI walk on every sample.
+    static LAST_SEARCH: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if let Ok(mut last) = LAST_SEARCH.lock() {
+        if last.is_some_and(|time| time.elapsed() < std::time::Duration::from_secs(60)) {
+            return Err("Waiting to retry HID discovery".into());
+        }
+        *last = Some(std::time::Instant::now());
+    }
     let path = find_status_device_path()?;
 
     if let Ok(mut guard) = CACHED_DEVICE_PATH.lock() {

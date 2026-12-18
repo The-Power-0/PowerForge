@@ -243,35 +243,8 @@ fn run(
 }
 
 fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    state::persist_default_snapshot(paths)?;
-
-    // INITIAL READ: Check if acquiring the lock is worth it
-    let initial_snapshot = match state::load_snapshot(paths) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            let _ = write_log_line(
-                &paths.component_log("control-worker"),
-                "ERROR",
-                &format!(
-                    "Control snapshot was temporarily unavailable; next tick will retry: {error}"
-                ),
-            );
-            return Ok(());
-        }
-    };
-
-    // Quick exit checks - before acquiring lock
-    if !matches!(initial_snapshot.active_fan_profile, Some(FanProfileId::Custom)) {
-        return Ok(());
-    }
-
-    if initial_snapshot.active_fan_curves.is_none() {
-        return Ok(());
-    }
-
-    if !custom_fan_refresh_due(initial_snapshot.last_fan_applied_at_unix) {
-        return Ok(());
-    }
+    // Auto and Max are firmware-owned. Avoid decoding all of control.json every second.
+    if !super::gaming::custom(paths) { return Ok(()); }
 
     // Acquire lock
     let _fan_apply_guard = FAN_APPLY_LOCK
@@ -300,11 +273,16 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         return Ok(());
     }
 
+    if !custom_fan_refresh_due(snapshot.last_fan_applied_at_unix) { return Ok(()); }
     let Some(curves) = snapshot.active_fan_curves else {
         return Ok(());
     };
 
-    // Now safe - apply with fresh state
+    // Skip duplicate writes only for recent successful targets with both sensors valid.
+    if snapshot.last_fan_error.is_none() && fan::targets_unchanged(
+        paths, &curves, snapshot.current_cpu_fan_speed_percent,
+        snapshot.current_gpu_fan_speed_percent, snapshot.last_fan_applied_at_unix,
+    ) { return Ok(()); }
     match fan::apply_custom_fan_curves(
         paths,
         ApplyCustomFanCurvesRequest {
@@ -328,7 +306,7 @@ fn custom_fan_refresh_due(last_applied_at_unix: Option<u64>) -> bool {
         return true;
     };
 
-    unix_timestamp().saturating_sub(last_applied_at_unix) >= CUSTOM_FAN_REFRESH_INTERVAL_SECS
+    unix_timestamp().checked_sub(last_applied_at_unix).map_or(true, |age| age >= CUSTOM_FAN_REFRESH_INTERVAL_SECS)
 }
 
 // Runs once on a separate host-owned thread. Never delay the custom fan loop for NVML.

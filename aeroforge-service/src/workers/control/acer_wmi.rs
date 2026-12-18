@@ -431,12 +431,14 @@ impl WbemServices {
         hresult(hr, "CreateInstanceEnum")?;
         if raw.is_null() { return Err("WMI returned no enumerator".into()); }
         let rows = Rows(raw);
+        let timeout = if class.starts_with("Win32_") { 10_000 } else { 750 };
         let mut out = Vec::new();
         for _ in 0..limit {
             let mut row = null_mut();
             let mut count = 0;
-            let hr = unsafe { ((*(*rows.0).vtable).next)(rows.0, 750, 1, &mut row, &mut count) };
+            let hr = unsafe { ((*(*rows.0).vtable).next)(rows.0, timeout, 1, &mut row, &mut count) };
             hresult(hr, "IEnumWbemClassObject::Next")?;
+            if hr == 0x40004 && count == 0 { return Err(format!("{class} enumeration timed out").into()); }
             if count == 0 || row.is_null() { break; }
             out.push(WbemClassObject(row));
         }

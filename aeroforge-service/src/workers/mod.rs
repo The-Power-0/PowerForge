@@ -287,9 +287,13 @@ fn spawn_supervisor(
         .spawn(move || {
             let mut workers = BTreeMap::<String, WorkerStatusSnapshot>::new();
 
+            let mut last_publish = None::<std::time::Instant>;
             loop {
+                let urgent;
                 match event_rx.recv_timeout(Duration::from_secs(1)) {
                     Ok(event) => {
+                        urgent = !matches!(event.state, WorkerState::Running)
+                            || !workers.get(event.worker).is_some_and(|v| matches!(v.state, WorkerState::Running));
                         workers.insert(
                             event.worker.to_string(),
                             WorkerStatusSnapshot {
@@ -315,7 +319,10 @@ fn spawn_supervisor(
                     }
                 }
 
-                let _ = persist_supervisor_snapshot(&paths, &workers);
+                if urgent || last_publish.map_or(true, |at| at.elapsed() >= Duration::from_secs(5)) {
+                    let _ = persist_supervisor_snapshot(&paths, &workers);
+                    last_publish = Some(std::time::Instant::now());
+                }
             }
         })?)
 }
@@ -348,23 +355,23 @@ pub fn run_periodic_worker(
     event_tx: WorkerEventSender,
     tick: fn(&ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut last_event = None::<std::time::Instant>;
     while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
         let started = std::time::Instant::now();
         let result = tick(&paths);
         paths.record_timing(name, started.elapsed());
         result?;
-        let _ = event_tx.send(WorkerEvent {
-            worker: name,
-            state: WorkerState::Running,
-            message: None,
-            interval_seconds: interval.as_secs(),
-            timestamp_unix: unix_timestamp(),
-        });
-        let next_interval = if name == "gpu-worker" && gaming::reduced_polling(&paths) {
-            Duration::from_secs(3)
-        } else if name == "telemetry-worker" && gaming::reduced_polling(&paths) {
-            Duration::from_secs(1)
+        let next_interval = if matches!(name, "gpu-worker" | "telemetry-worker")
+            && gaming::reduced_polling(&paths) && gaming::demand(&paths) {
+            Duration::from_secs(2)
         } else { interval };
+        if last_event.map_or(true, |at| at.elapsed() >= Duration::from_secs(5)) {
+            let _ = event_tx.send(WorkerEvent {
+                worker: name, state: WorkerState::Running, message: None,
+                interval_seconds: next_interval.as_secs(), timestamp_unix: unix_timestamp(),
+            });
+            last_event = Some(std::time::Instant::now());
+        }
         sleep_until_next_tick(next_interval, &stop_flag);
     }
 

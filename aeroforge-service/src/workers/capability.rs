@@ -9,7 +9,7 @@ use crate::{
 };
 
 const WORKER_NAME: &str = "capability-worker";
-const SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+const SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
 pub fn registration() -> WorkerRegistration {
     WorkerRegistration::new(WORKER_NAME, run)
@@ -31,6 +31,9 @@ fn run(
 }
 
 fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if paths.flag("capabilities", "powerProfiles", |v| v["available"].as_bool() == Some(true)) {
+        return Ok(());
+    }
     let acer_wmi_present = probes::acer_gaming_wmi_present();
     let acer_fan_telemetry_present = probes::acer_fan_telemetry_present();
     let battery_control = probes::battery_control_probe();
@@ -80,6 +83,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
     };
 
     paths.publish("capabilities", &snapshot)?;
+    super::telemetry::hardware_identity::initialize();
 
     Ok(())
 }

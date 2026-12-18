@@ -97,6 +97,7 @@ fn battery_control_attempt_detail(output: &BatteryControlApplyOutput) -> String 
 
 fn log_battery_control_snapshot(paths: &ServicePaths, phase: &str, requested_health_status: u8) {
     let log_path = paths.component_log("control-smart-charge");
+    if std::env::var("POWERFORGE_VERBOSE").as_deref() != Ok("1") { return; }
     match read_battery_control_snapshot(requested_health_status) {
         Ok(snapshot) => {
             let _ = write_log_line(

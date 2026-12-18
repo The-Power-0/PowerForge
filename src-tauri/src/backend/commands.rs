@@ -8,7 +8,7 @@ use std::{
 use tauri::State;
 
 use super::{
-    blue_light, boot_logo, cpu_clock, display_refresh,
+    blue_light, boot_logo, display_refresh,
     models::{
         ApplyState, BackendBootstrap, BackendContract, BackendPollSnapshot, BackendPollTimings,
         BlueLightApplyResult, BootLogoApplyResult, CapabilitySnapshot, ControlSnapshot,
@@ -55,12 +55,7 @@ pub fn get_control_snapshot(state: State<'_, BackendState>) -> ControlSnapshot {
 
 #[tauri::command]
 pub fn get_telemetry_snapshot(state: State<'_, BackendState>) -> TelemetrySnapshot {
-    let mut telemetry = service_pipe::fetch_telemetry()
-        .unwrap_or_else(|_| state.telemetry());
-
-    refresh_cpu_clock_if_missing(&mut telemetry);
-
-    telemetry
+    service_pipe::fetch_telemetry().unwrap_or_else(|_| state.telemetry())
 }
 
 #[tauri::command]
@@ -91,14 +86,6 @@ fn read_backend_poll_snapshot(fallback: TelemetrySnapshot) -> BackendPollSnapsho
             telemetry_ms,
             live_controls_ms,
         },
-    }
-}
-
-fn refresh_cpu_clock_if_missing(telemetry: &mut TelemetrySnapshot) {
-    if telemetry.cpu_clock_mhz == 0 {
-        if let Some(cpu_clock_mhz) = cpu_clock::read_effective_cpu_clock_mhz() {
-            telemetry.cpu_clock_mhz = cpu_clock_mhz;
-        }
     }
 }
 

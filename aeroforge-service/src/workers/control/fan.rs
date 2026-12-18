@@ -77,6 +77,20 @@ pub fn apply_custom_fan_curves(
     )
 }
 
+pub(super) fn targets_unchanged(
+    paths: &ServicePaths, curves: &FanCurveSet, cpu: Option<u8>, gpu: Option<u8>, applied: Option<u64>,
+) -> bool {
+    let age = applied.and_then(|last| unix_timestamp().checked_sub(last));
+    if !matches!(age, Some(0..=4)) { return false; }
+    let Ok(sample) = paths.live_fresh("telemetry", Duration::from_secs(2)) else { return false };
+    let temps = (get_u8(&sample, &["cpuTempAverageC", "cpuTempC"]), get_u8(&sample, &["gpuTempC"]));
+    let (Some(c), Some(g)) = temps else { return false };
+    if c == 0 || g == 0 || curves.cpu.is_empty() || curves.gpu.is_empty() { return false; }
+    let curves = sanitize_fan_curves(curves.clone());
+    cpu == Some(clamp_custom_curve_fan_percent(interpolate_curve_speed(&curves.cpu, c), c))
+        && gpu == Some(clamp_custom_curve_fan_percent(interpolate_curve_speed(&curves.gpu, g), g))
+}
+
 fn clamp_custom_curve_fan_percent(percent: u8, temp_c: u8) -> u8 {
     if percent == 0 && temp_c <= 50 {
         0
@@ -116,12 +130,12 @@ fn apply_firmware_wmi_fan_control(
         return Err(io::Error::other("Firmware rejected a fan behavior or speed request").into());
     }
     // RPM is a sampled observation, not proof that a requested RPM has been reached.
-    let verification = build_fan_verification();
+    let verification = sampled_fan_verification(paths);
     let readback = Some(json!({
         "backend": "acer-gaming-wmi",
         "namespace": "ROOT\\WMI",
         "class": "AcerGamingFunction",
-        "instance": "ACPI\\PNP0C14\\APGe_0",
+        "instance": "firmware-selected",
         "behavior": {
             "method": behavior_result.method,
             "input": behavior_result.input,
@@ -235,12 +249,12 @@ fn apply_custom_wmi_fan_control(
         speed_results.extend(reinforcement);
     }
 
-    let verification = build_fan_verification();
+    let verification = sampled_fan_verification(paths);
     let readback = Some(json!({
         "backend": "acer-gaming-wmi",
         "namespace": "ROOT\\WMI",
         "class": "AcerGamingFunction",
-        "instance": "ACPI\\PNP0C14\\APGe_0",
+        "instance": "firmware-selected",
         "strategy": strategy.id,
         "strategyReason": strategy.reason,
         "behavior": behavior_results.iter().map(wmi_result_json).collect::<Vec<_>>(),
@@ -491,8 +505,15 @@ struct HardwareIdentity {
 
 fn read_hardware_identity(paths: &ServicePaths) -> HardwareIdentity {
     let value = match paths.live("telemetry") {
-        Ok(value) => value,
-        Err(_) => return HardwareIdentity::default(),
+        Ok(value) if value["cpuName"].is_string() => value,
+        _ => {
+            let identity = crate::workers::telemetry::hardware_identity::read_hardware_identity();
+            return HardwareIdentity {
+                cpu_name: identity.cpu_name.unwrap_or_default(),
+                cpu_brand: identity.cpu_brand.unwrap_or_default(),
+                system_model: identity.system_model.unwrap_or_default(),
+            };
+        }
     };
 
     HardwareIdentity {
@@ -505,35 +526,29 @@ fn read_hardware_identity(paths: &ServicePaths) -> HardwareIdentity {
 fn build_fan_verification_detail(verification: &FanVerification) -> String {
     if verification.telemetry_available {
         format!(
-            "Immediate fan telemetry readback {}.",
+            "Latest sampled fan telemetry (not post-write verification) {}.",
             verification.describe()
         )
     } else {
         format!(
-            "Immediate fan telemetry verification is unavailable on this machine. {}",
+            "Recent fan telemetry is unavailable on this machine. {}",
             verification.describe()
         )
     }
 }
 
-fn build_fan_verification() -> FanVerification {
-    let mut attempts = Vec::new();
-    for attempt in 0..3 {
-        let snapshot = super::acer_wmi::read_firmware_sensor_snapshot().ok();
-        let verification = FanVerification::from_snapshot(snapshot);
-        let complete = verification.telemetry_available
-            && (verification.cpu_fan_rpm.unwrap_or(0) > 0
-                || verification.gpu_fan_rpm.unwrap_or(0) > 0);
-        attempts.push(verification);
-        if complete {
-            break;
-        }
-        if attempt < 2 {
-            thread::sleep(Duration::from_millis(150));
-        }
+fn sampled_fan_verification(paths: &ServicePaths) -> FanVerification {
+    let Ok(sample) = paths.live_fresh("telemetry", Duration::from_secs(3)) else {
+        return FanVerification::default();
+    };
+    let read = |key: &str| sample[key].as_u64().and_then(|v| u16::try_from(v).ok()).filter(|v| *v > 0);
+    let cpu_fan_rpm = read("cpuFanRpm");
+    let gpu_fan_rpm = read("gpuFanRpm");
+    FanVerification {
+        telemetry_available: cpu_fan_rpm.is_some() || gpu_fan_rpm.is_some(),
+        cpu_fan_rpm, gpu_fan_rpm, cpu_temp_c: read("cpuTempC"),
+        gpu_temp_c: read("gpuTempC"), system_temp_c: read("systemTempC"),
     }
-
-    attempts.into_iter().last().unwrap_or_default()
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -548,25 +563,6 @@ struct FanVerification {
 }
 
 impl FanVerification {
-    fn from_snapshot(snapshot: Option<super::acer_wmi::AcerFirmwareSensorReadback>) -> Self {
-        let Some(snapshot) = snapshot else {
-            return Self::default();
-        };
-
-        Self {
-            telemetry_available: snapshot.cpu_fan_rpm.is_some()
-                || snapshot.gpu_fan_rpm.is_some()
-                || snapshot.cpu_temp_c.is_some()
-                || snapshot.gpu_temp_c.is_some()
-                || snapshot.system_temp_c.is_some(),
-            cpu_fan_rpm: snapshot.cpu_fan_rpm,
-            gpu_fan_rpm: snapshot.gpu_fan_rpm,
-            cpu_temp_c: snapshot.cpu_temp_c,
-            gpu_temp_c: snapshot.gpu_temp_c,
-            system_temp_c: snapshot.system_temp_c,
-        }
-    }
-
     fn describe(&self) -> String {
         if !self.telemetry_available {
             return "Acer GetGamingSysInfo did not return CPU/GPU fan or temperature values."

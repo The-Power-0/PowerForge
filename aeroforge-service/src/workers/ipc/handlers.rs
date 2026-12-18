@@ -8,6 +8,10 @@ pub fn process_request(
     paths: &ServicePaths,
     pipe_path: &str,
 ) -> PipeResponse {
+    if matches!(&request, PipeRequest::GetPollSnapshot | PipeRequest::GetTelemetrySnapshot
+        | PipeRequest::GetDiagnostics) {
+        let _ = paths.publish("telemetryDemand", &true);
+    }
     match request {
         PipeRequest::GetPollSnapshot => match build_service_status(paths, pipe_path) {
             Ok(service) => PipeResponse::Ok { payload: json!({

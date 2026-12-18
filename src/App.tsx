@@ -459,7 +459,7 @@ const tempMax = 90
 const speedMin = 0
 const speedMax = 100
 const BACKEND_POLL_INTERVAL_MS = 1000
-const HIDDEN_BACKEND_POLL_INTERVAL_MS = 5000
+const UNFOCUSED_BACKEND_POLL_INTERVAL_MS = 3000
 const RUNTIME_ESTIMATE_COUNTDOWN_SEC = 30
 const PERFORMANCE_LOG_BATCH_SIZE = 16
 const PERFORMANCE_LOG_FLUSH_DELAY_MS = 1500
@@ -2252,6 +2252,7 @@ function App() {
   }
 
   function pushPollHeartbeat(message: string) {
+    if (activeTabRef.current !== 'debug') return
     const now = Date.now()
     if (now - lastPollHeartbeatRef.current < 5000) {
       return
@@ -2488,6 +2489,7 @@ function App() {
   }, [customBootPreview])
 
   useEffect(() => {
+    if (activeTab !== 'debug') return
     let cancelled = false
     let rafId = 0
     let previousTimestamp = 0
@@ -2581,7 +2583,7 @@ function App() {
       cancelled = true
       window.cancelAnimationFrame(rafId)
     }
-  }, [])
+  }, [activeTab])
 
   useEffect(() => {
     const tauriInternals = (
@@ -2831,9 +2833,7 @@ function App() {
     let pollTimer = 0
 
     function currentPollInterval() {
-      return document.visibilityState === 'hidden'
-        ? HIDDEN_BACKEND_POLL_INTERVAL_MS
-        : BACKEND_POLL_INTERVAL_MS
+      return document.hasFocus() ? BACKEND_POLL_INTERVAL_MS : UNFOCUSED_BACKEND_POLL_INTERVAL_MS
     }
 
     function scheduleNextPoll(delay = currentPollInterval()) {
@@ -2865,12 +2865,14 @@ function App() {
       }
     }
 
+    window.addEventListener('focus', onVisibilityChange)
     document.addEventListener('visibilitychange', onVisibilityChange)
     scheduleNextPoll()
 
     return () => {
       cancelled = true
       backendPollInFlightRef.current = false
+      window.removeEventListener('focus', onVisibilityChange)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.clearTimeout(pollTimer)
     }
@@ -4893,8 +4895,8 @@ function App() {
                               {nvidiaTelemetryPending
                                 ? 'Applying the telemetry polling rule now.'
                                 : nvidiaTelemetryEnabled
-                                  ? 'PowerForge may read NVIDIA clocks, power, limits, and apply Whisper hints when Windows reports active dGPU work.'
-                                  : 'PowerForge skips NVIDIA polling and Whisper hints so the dGPU can stay idle; firmware fan and temperature readings remain available.'}
+                                  ? 'NVIDIA readings can wake the GPU. Auto and Max pause them on battery, in Gaming Mode, or when the dashboard is closed.'
+                                  : 'PowerForge skips NVIDIA polling and Whisper hints. Firmware readings remain available.'}
                             </p>
                           </div>
 
