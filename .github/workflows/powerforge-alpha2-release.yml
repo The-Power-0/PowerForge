@@ -1,0 +1,140 @@
+name: PowerForge alpha.2 release
+on:
+  push:
+    branches: [powerforge/release-alpha.2]
+permissions:
+  contents: read
+concurrency:
+  group: powerforge-alpha-2-release
+  cancel-in-progress: false
+jobs:
+  validation:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint
+      - run: node --test tests/profile-queue.mjs
+      - run: cargo test --locked --manifest-path aeroforge-service/Cargo.toml
+      - run: cargo check --locked --manifest-path src-tauri/Cargo.toml --all-targets
+      - run: cargo test --locked --manifest-path tests/snapshot-store/Cargo.toml
+      - name: Parse benchmark and export scripts
+        shell: pwsh
+        run: |
+          foreach ($file in @('scripts/Measure-PowerForge.ps1','scripts/Export-PowerForgeDiagnostics.ps1','scripts/Compare-PowerForgeBenchmarks.ps1')) {
+            $tokens = $null; $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors) { throw ($errors -join [Environment]::NewLine) }
+          }
+      - name: Guard installer migration and consent
+        shell: pwsh
+        run: |
+          $hooks = Get-Content -Raw src-tauri/installer-hooks.nsh
+          if ($hooks -match '(?im)^\s*RMDir\s+/r') { throw 'Recursive install-directory cleanup is prohibited' }
+          foreach ($required in @('RemoveNitroSenseWithConsent','IfSilent failed','IDYES confirmed IDNO cancelled','CheckCompetingControllers','DetectNitroSensePerUser','AeroForgeService')) {
+            if (-not $hooks.Contains($required)) { throw "Missing installer safeguard: $required" }
+          }
+          if ($hooks -match '(?im)^\s*ExecWait.*HKCU') { throw 'Per-user uninstall commands cannot be executed with elevated privileges' }
+      - name: Link native Windows executables without installing or publishing
+        run: |
+          cargo build --locked --manifest-path aeroforge-service/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --bin powerforge-control --bin powerforge-hotkey-helper
+      - name: Compile isolated NSIS candidate
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          ./scripts/Prepare-BundleResources.ps1
+          npm run tauri:build -- --config src-tauri/tauri.packaging.conf.json --bundles nsis
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)
+          if ($setup.Count -ne 1) { throw 'Expected one installer' }
+          if ($setup[0].Length -lt 1MB) { throw 'Incomplete installer' }
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          $name = 'PowerForge-v0.1.0-alpha.2-windows-x64-setup.exe'
+          Copy-Item -LiteralPath $setup[0].FullName -Destination "release-assets/$name"
+          $hash = (Get-FileHash "release-assets/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii release-assets/SHA256SUMS.txt
+          Get-AuthenticodeSignature "release-assets/$name" | Select-Object Status,StatusMessage | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: powerforge-alpha-2-windows
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    if: github.repository == 'The-Power-0/PowerForge' && github.ref == 'refs/heads/powerforge/release-alpha.2'
+    needs: validation
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: powerforge-alpha-2-windows
+          path: release-assets
+      - name: Verify installer and publish the prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: The-Power-0/PowerForge
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = 'v0.1.0-alpha.2'
+          $name = "PowerForge-$tag-windows-x64-setup.exe"
+          $path = "release-assets/$name"
+          $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -Raw release-assets/SHA256SUMS.txt).Trim() -ne "$hash  $name") {
+            throw 'Installer checksum mismatch'
+          }
+          if (@(Get-ChildItem release-assets -File).Count -ne 2) { throw 'Unexpected release assets' }
+          gh release view $tag --repo $env:GH_REPO 2>$null
+          if ($LASTEXITCODE -eq 0) { throw 'Release already exists. Refusing overwrite.' }
+          $ref = gh api "repos/$env:GH_REPO/git/matching-refs/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or @($ref | Where-Object ref -eq "refs/tags/$tag").Count -ne 0) {
+            throw 'Tag already exists or lookup failed'
+          }
+          @'
+          ## Performance and Thermal Guardian update
+
+          Experimental Windows x64 alpha for Acer Nitro laptops.
+
+          - Native Acer WMI and Windows power policy calls replace recurring PowerShell and powercfg probes.
+          - Preset clicks dispatch immediately. Superseded queued requests are discarded, fixed waits removed, and profile response times shown.
+          - Unfocused dashboard sampling pauses. Auto and Max monitoring workers park when idle. Custom keeps thermal sampling and conservative missing-sensor behavior.
+          - Reduced duplicated input listeners, settings writes, and startup work.
+          - New Thermal Guardian Nitro N wordmark, app icons, and installer artwork.
+
+          ### Validation and important limitations
+
+          Windows CI passed the frontend build and lint, profile queue tests, Rust service and desktop checks, snapshot tests, installer safeguards, and NSIS packaging for this release commit. Physical fan response, installation and rollback on the target laptop, actual idle CPU consumption, and CS2 frame times are still unverified. No measured gaming performance improvement is claimed.
+
+          This is an unsigned experimental installer. Use only one hardware controller at a time. Setup requests consent before removing supported machine-wide NitroSense packages. Existing AeroForge must be removed separately. Confirm Auto/Max behavior and temperatures before gaming, and retain a working rollback option.
+
+          Derived from AeroForge by Noah and contributors. Upstream project-wide licensing and redistribution permission remain unconfirmed. Existing upstream attribution and dependency notices are retained. Independent project, not affiliated with Acer or NVIDIA.
+          '@ | Set-Content -Encoding utf8 release-notes.md
+          Add-Content release-notes.md "`nInstaller SHA-256: `"$hash`"`nSource commit: $env:GITHUB_SHA"
+          gh release create $tag $path release-assets/SHA256SUMS.txt --repo $env:GH_REPO --target $env:GITHUB_SHA --draft --prerelease --title "PowerForge $tag - Performance and Thermal Guardian" --notes-file release-notes.md
+          if ($LASTEXITCODE -ne 0) { throw 'Draft creation/upload failed' }
+          $draft = gh release view $tag --repo $env:GH_REPO --json isDraft,isPrerelease,assets,targetCommitish | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $draft.isDraft -or -not $draft.isPrerelease -or @($draft.assets).Count -ne 2 -or $draft.targetCommitish -ne $env:GITHUB_SHA) {
+            throw 'Draft verification failed'
+          }
+          $asset = @($draft.assets | Where-Object name -eq $name)
+          if ($asset.Count -ne 1 -or $asset[0].size -ne (Get-Item -LiteralPath $path).Length) { throw 'Installer upload size mismatch' }
+          $checksum = @($draft.assets | Where-Object name -eq 'SHA256SUMS.txt')
+          if ($checksum.Count -ne 1 -or $checksum[0].size -ne (Get-Item release-assets/SHA256SUMS.txt).Length) { throw 'Checksum upload size mismatch' }
+          gh release edit $tag --repo $env:GH_REPO --draft=false --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { throw 'Publication failed' }
+          $release = gh release view $tag --repo $env:GH_REPO --json isDraft,isPrerelease,url,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.isDraft -or -not $release.isPrerelease -or @($release.assets).Count -ne 2) { throw 'Published release verification failed' }
+          Write-Host $release.url
+

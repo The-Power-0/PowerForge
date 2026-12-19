@@ -71,7 +71,7 @@ The initial packaging workflow is pinned to the original alpha. Build future ins
 
 ## Next Windows build
 
-The [performance branch](https://github.com/The-Power-0/PowerForge/tree/powerforge/performance) includes the Thermal Guardian desktop mark, Windows icons and setup artwork. The previously built alpha is unchanged. Run `npm run brand` with Inkscape and ImageMagick on PATH after changing the artwork. The standard build verifies the checked-in assets without those tools.
+The [performance branch](https://github.com/The-Power-0/PowerForge/tree/powerforge/performance) includes the Thermal Guardian desktop mark, Windows icons and setup artwork. The previously built alpha is unchanged. The performance release candidate version is `0.1.0-alpha.2`. Run `npm run brand` with Inkscape and ImageMagick on PATH after changing the artwork. The standard build verifies the checked-in assets without those tools.
 
 ## Profile switching and idle behavior
 
