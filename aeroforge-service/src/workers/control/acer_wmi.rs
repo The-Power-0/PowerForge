@@ -1,4 +1,5 @@
-use std::{cell::RefCell, ffi::c_void, ptr::null_mut};
+use std::{cell::RefCell, collections::BTreeMap, ffi::c_void, ptr::null_mut, time::{Duration, Instant}};
+use super::thermal_dispatch;
 
 type WmiResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -98,19 +99,25 @@ pub fn read_gaming_misc_setting(
     invoke_acer_gaming_u64_method("GetGamingMiscSetting", u64::from(setting))
 }
 
-pub fn apply_fan_behavior(
-    input: u64,
-) -> Result<AcerWmiMethodResult, Box<dyn std::error::Error + Send + Sync>> {
-    invoke_acer_gaming_u64_method("SetGamingFanBehavior", input)
-}
-
-pub fn apply_fan_speed(
-    selector: u8,
-    percent: u8,
-) -> Result<AcerWmiMethodResult, Box<dyn std::error::Error + Send + Sync>> {
-    let clamped = clamp_manual_fan_percent(percent);
-    let input = (u64::from(clamped) << 8) | u64::from(selector);
-    invoke_acer_gaming_u64_method("SetGamingFanSpeed", input)
+// Keep behavior and both speed writes in one owner transaction. Preserve the
+// established firmware command sequence and let the caller interpret response codes.
+pub fn apply_fan_commands(
+    behavior: Option<u64>, cpu: Option<u8>, gpu: Option<u8>,
+) -> WmiResult<(Vec<AcerWmiMethodResult>, Vec<AcerWmiMethodResult>)> {
+    thermal_dispatch::execute(true, move || with_session(|session| {
+        let mut behaviors = Vec::new();
+        let mut speeds = Vec::new();
+        if let Some(input) = behavior {
+            behaviors.push(session.call("SetGamingFanBehavior", input)?);
+        }
+        for (selector, percent) in [(FAN_SELECTOR_CPU, cpu), (FAN_SELECTOR_GPU, gpu)] {
+            if let Some(percent) = percent {
+                let input = (u64::from(clamp_manual_fan_percent(percent)) << 8) | u64::from(selector);
+                speeds.push(session.call("SetGamingFanSpeed", input)?);
+            }
+        }
+        Ok((behaviors, speeds))
+    }))
 }
 
 pub fn read_firmware_sensor_snapshot(
@@ -119,9 +126,13 @@ pub fn read_firmware_sensor_snapshot(
 }
 
 pub(crate) fn read_sensors(dashboard: bool) -> WmiResult<AcerFirmwareSensorReadback> {
-    with_session(|session| {
-        let signature = session.class.get_method_input_signature("GetGamingSysInfo")?;
-        let read = |input| session.call(&signature, "GetGamingSysInfo", input)
+    thermal_dispatch::execute(!dashboard, move || {
+        SENSOR_CACHE.with(|cache| {
+            if let Some((at, full, sample)) = *cache.borrow() {
+                if at.elapsed() < Duration::from_millis(350) && (!dashboard || full) { return Ok(sample); }
+            }
+            let sample = with_session(|session| {
+        let read = |input| session.call("GetGamingSysInfo", input)
             .ok().and_then(|v| v.output);
         let cpu_temp = read(0x0101);
         let gpu_temp = read(0x0A01);
@@ -137,6 +148,10 @@ pub(crate) fn read_sensors(dashboard: bool) -> WmiResult<AcerFirmwareSensorReadb
             system_temp_c: decode_sysinfo_sensor(system_temp),
             cpu_fan_rpm: decode_sysinfo_sensor(cpu_fan),
             gpu_fan_rpm: decode_sysinfo_sensor(gpu_fan),
+        })
+            })?;
+            *cache.borrow_mut() = Some((Instant::now(), dashboard, sample));
+            Ok(sample)
         })
     })
 }
@@ -215,14 +230,12 @@ fn invoke_acer_gaming_u64_method(
     method: &'static str,
     input: u64,
 ) -> Result<AcerWmiMethodResult, Box<dyn std::error::Error + Send + Sync>> {
-    with_session(|session| {
-        let signature = session.class.get_method_input_signature(method)?;
-        session.call(&signature, method, input)
-    })
+    thermal_dispatch::execute(method.starts_with("Set"), move || with_session(|session| session.call(method, input)))
 }
 
 // COM proxies stay on their creating worker. Drop the apartment last.
 struct Session {
+    signatures: RefCell<BTreeMap<&'static str, WbemClassObject>>,
     class: WbemClassObject,
     services: WbemServices,
     path: String,
@@ -231,6 +244,7 @@ struct Session {
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static SENSOR_CACHE: RefCell<Option<(Instant, bool, AcerFirmwareSensorReadback)>> = const { RefCell::new(None) };
 }
 
 fn with_session<T>(operation: impl FnOnce(&Session) -> WmiResult<T>) -> WmiResult<T> {
@@ -257,12 +271,17 @@ impl Session {
             .and_then(|rows| rows.first()?.text("__RELPATH"))
             .filter(|path| path.starts_with("AcerGamingFunction."))
             .unwrap_or_else(|| ACER_GAMING_OBJECT_PATH.to_owned());
-        Ok(Self { class, services, path, _apartment: apartment })
+        Ok(Self { signatures: RefCell::new(BTreeMap::new()), class, services, path, _apartment: apartment })
     }
 
-    fn call(&self, signature: &WbemClassObject, method: &'static str, input: u64)
+    fn call(&self, method: &'static str, input: u64)
         -> WmiResult<AcerWmiMethodResult> {
-        let params = signature.spawn_instance()?;
+        let mut signatures = self.signatures.borrow_mut();
+        if !signatures.contains_key(method) {
+            signatures.insert(method, self.class.get_method_input_signature(method)?);
+        }
+        let params = signatures.get(method).expect("cached method").spawn_instance()?;
+        thermal_dispatch::record_method();
         params.put_u64(GM_INPUT, input)?;
         let execution = self.services.exec_method(&self.path, method, params.as_ptr())?;
         let output = execution.output.as_ref()
@@ -271,15 +290,28 @@ impl Session {
     }
 }
 
+pub(crate) fn invalidate_session() -> WmiResult<()> {
+    thermal_dispatch::execute(true, || {
+        SESSION.with(|s| *s.borrow_mut() = None);
+        SENSOR_CACHE.with(|s| *s.borrow_mut() = None);
+        Ok(())
+    })
+}
+
+pub(crate) fn diagnostics() -> serde_json::Value { thermal_dispatch::diagnostics() }
+
 pub(crate) fn battery_support() -> WmiResult<(bool, bool)> {
+    thermal_dispatch::execute(false, || {
     let _apartment = ComApartment::initialize()?;
     let services = WbemLocator::create()?.connect(ACER_WMI_NAMESPACE)?;
     let class = services.get_object("BatteryControl").is_ok();
     let instance = !services.instances("BatteryControl", 1)?.is_empty();
     Ok((class, instance))
+    })
 }
 
 pub(crate) fn thermal_zone() -> WmiResult<Option<u8>> {
+    thermal_dispatch::execute(false, || {
     let _apartment = ComApartment::initialize()?;
     let services = WbemLocator::create()?.connect(ACER_WMI_NAMESPACE)?;
     let rows = services.instances("MSAcpi_ThermalZoneTemperature", 1)?;
@@ -288,6 +320,7 @@ pub(crate) fn thermal_zone() -> WmiResult<Option<u8>> {
         let celsius = (raw as f64 / 10.0 - 273.15).round();
         (1.0..=125.0).contains(&celsius).then_some(celsius as u8)
     }))
+    })
 }
 
 pub(crate) fn hardware_names(class: &str, fields: &[&str]) -> WmiResult<Vec<Vec<String>>> {

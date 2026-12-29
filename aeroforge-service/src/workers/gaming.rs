@@ -75,6 +75,7 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
             Mode::Auto if !demand(&paths) => Some(false),
             Mode::Auto => game_running(&config.games),
         };
+        let was_active = active;
         active = detection.unwrap_or(active);
         if !published || last_detection != detection {
             published = true;
@@ -88,6 +89,7 @@ fn run(paths: ServicePaths, stop: Arc<AtomicBool>, events: WorkerEventSender)
             interval_seconds: 5, timestamp_unix: unix_timestamp(),
         });
         }
+        if was_active != active { super::notify_workers(); }
         // Static settings change only on service restart.
         if config.mode != Mode::Auto {
             super::wait_for_work(&stop, || false);
@@ -120,6 +122,14 @@ pub fn sample_hardware(paths: &ServicePaths) -> bool {
     custom(paths) || demand(paths)
 }
 
+// Unknown firmware temperatures must trigger a permitted fallback. The
+// previous sample is valid for only a short interval.
+pub fn firmware_fallback(paths: &ServicePaths) -> (bool, bool) {
+    if !paths.recent("firmwareTemps", Duration::from_secs(3)) { return (true, true); }
+    (paths.flag("firmwareTemps", "cpuMissing", |v| v.as_bool() != Some(false)),
+     paths.flag("firmwareTemps", "gpuMissing", |v| v.as_bool() != Some(false)))
+}
+
 pub fn reduced_polling(paths: &ServicePaths) -> bool {
     active(paths) && !custom(paths)
 }
@@ -149,6 +159,16 @@ mod tests {
         paths.publish("telemetryDemand", &true).unwrap();
         assert!(sample_hardware(&paths));
         assert!(!paths.recent("telemetryDemand", Duration::ZERO));
+    }
+
+    #[test]
+    fn firmware_sensor_fallback_is_per_sensor() {
+        let paths = ServicePaths::test_store();
+        assert_eq!(firmware_fallback(&paths), (true, true));
+        paths.publish("firmwareTemps", &json!({"cpuMissing":false,"gpuMissing":true})).unwrap();
+        assert_eq!(firmware_fallback(&paths), (false, true));
+        paths.invalidate_thermal_samples();
+        assert_eq!(firmware_fallback(&paths), (true, true));
     }
 
     #[test]

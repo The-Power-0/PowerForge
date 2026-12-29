@@ -11,7 +11,7 @@ use std::{
 use windows_service::{
     define_windows_service,
     service::{
-        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+        PowerEventParam, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
         ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult},
@@ -58,6 +58,7 @@ pub fn run_console_host() -> Result<(), Box<dyn std::error::Error + Send + Sync>
         let _ = handle.join();
     }
 
+    workers::release_custom_on_stop(&shutdown_log);
     write_log_line(
         &shutdown_log.service_log(),
         "INFO",
@@ -102,6 +103,12 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     let _ = shutdown_tx.send(());
                     ServiceControlHandlerResult::NoError
                 }
+                ServiceControl::PowerEvent(PowerEventParam::ResumeAutomatic | PowerEventParam::ResumeSuspend
+                    | PowerEventParam::ResumeCritical) => {
+                    workers::signal_resume();
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::PowerEvent(_) => ServiceControlHandlerResult::NoError,
                 _ => ServiceControlHandlerResult::NotImplemented,
             },
         )?;
@@ -109,7 +116,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     status_handle.set_service_status(ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
         current_state: ServiceState::Running,
-        controls_accepted: ServiceControlAccept::STOP,
+        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::POWER_EVENT,
         exit_code: ServiceExitCode::Win32(0),
         checkpoint: 0,
         wait_hint: Duration::default(),
@@ -133,6 +140,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let _ = handle.join();
     }
 
+    workers::release_custom_on_stop(&paths);
     status_handle.set_service_status(ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
         current_state: ServiceState::Stopped,

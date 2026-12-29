@@ -8,8 +8,7 @@ pub fn process_request(
     paths: &ServicePaths,
     pipe_path: &str,
 ) -> PipeResponse {
-    if matches!(&request, PipeRequest::GetPollSnapshot | PipeRequest::GetTelemetrySnapshot
-        | PipeRequest::GetDiagnostics) && paths.renew_demand(crate::workers::gaming::DASHBOARD_LEASE) {
+    if matches!(&request, PipeRequest::GetPollSnapshot | PipeRequest::GetTelemetrySnapshot) && paths.renew_demand(crate::workers::gaming::DASHBOARD_LEASE) {
         crate::workers::notify_workers();
     }
     match request {
@@ -29,7 +28,9 @@ pub fn process_request(
             "lowlevel": paths.live("lowlevel").ok(),
             "persistence": paths.live("persistence").ok(),
             "gaming": paths.live("gaming").ok(),
-            "runtime": paths.diagnostics()
+            "runtime": paths.diagnostics(),
+            "nativeThermalEngine": control::firmware_diagnostics(),
+            "fanVerification": paths.live("fanVerification").ok()
         }) },
         PipeRequest::GetServiceStatus => match build_service_status(paths, pipe_path) {
             Ok(payload) => PipeResponse::Ok { payload },

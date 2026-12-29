@@ -11,12 +11,13 @@ mod power;
 mod rapl_power;
 mod smart_charge;
 mod state;
+mod thermal_dispatch;
 
 use crate::{
     paths::{write_log_line, ServicePaths},
     workers::{run_periodic_worker, unix_timestamp, WorkerEventSender, WorkerRegistration},
 };
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
 
 pub use models::{
     AppliedBootLogoSnapshot, AppliedFanControlSnapshot, AppliedGpuTuningSnapshot,
@@ -31,6 +32,64 @@ const SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 const CUSTOM_FAN_REFRESH_INTERVAL_SECS: u64 = 1;
 static FAN_APPLY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static POWER_APPLY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static RESUME_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn signal_resume() {
+    RESUME_PENDING.store(true, Ordering::Release);
+    super::notify_workers();
+}
+pub(crate) fn work_needed(paths: &ServicePaths) -> bool {
+    RESUME_PENDING.load(Ordering::Acquire) || super::gaming::custom(paths)
+        || paths.flag("fanVerifyPending", "pending", |v| v.as_bool() == Some(true))
+        || paths.flag("platformReassert", "pending", |v| v.as_bool() == Some(true))
+}
+pub(crate) fn release_custom_on_stop(paths: &ServicePaths) {
+    if super::gaming::custom(paths) {
+        let result = fan::apply_fan_profile(paths, ApplyFanProfileRequest { profile_id: FanProfileId::Auto });
+        if let Err(error) = result {
+            let detail = format!("Could not return custom fans to firmware Auto on stop: {error}. {}", emergency_cooling(paths));
+            let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+        }
+    }
+}
+pub(crate) fn firmware_diagnostics() -> serde_json::Value { acer_wmi::diagnostics() }
+
+fn schedule_fan_verification(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    paths.publish("fanVerifyPending", &serde_json::json!({"pending": true}))?;
+    super::notify_workers();
+    Ok(())
+}
+
+fn schedule_platform_reassert(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    paths.publish("platformReassert", &serde_json::json!({"pending": true}))?;
+    super::notify_workers();
+    Ok(())
+}
+
+fn verify_pending_fans(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if !paths.flag("fanVerifyPending", "pending", |v| v.as_bool() == Some(true))
+        || paths.recent("fanVerifyPending", std::time::Duration::from_secs(2)) {
+        return Ok(());
+    }
+    let sample = acer_wmi::read_sensors(true);
+    let observation = match sample {
+        Ok(s) => serde_json::json!({"cpuFanRpm":s.cpu_fan_rpm,"gpuFanRpm":s.gpu_fan_rpm,
+            "cpuTempC":s.cpu_temp_c,"gpuTempC":s.gpu_temp_c,"available":true}),
+        Err(e) => serde_json::json!({"available":false,"error":e.to_string()}),
+    };
+    paths.publish("fanVerification", &observation)?;
+    paths.publish("fanVerifyPending", &serde_json::json!({"pending": false}))
+}
+
+// Preserve durable user intent when a partial custom write fails. Max is a
+// conservative firmware fallback, not an assertion that the hardware accepted it.
+fn emergency_cooling(paths: &ServicePaths) -> String {
+    match fan::apply_fan_profile(paths, ApplyFanProfileRequest { profile_id: FanProfileId::Max }) {
+        Ok(_) => "Firmware Max fallback accepted.".into(),
+        Err(error) => format!("Firmware Max fallback failed: {error}"),
+    }
+}
+
 
 pub fn registration() -> WorkerRegistration {
     WorkerRegistration::new(WORKER_NAME, run)
@@ -42,7 +101,20 @@ pub fn apply_power_profile(
 ) -> Result<AppliedPowerProfileSnapshot, Box<dyn std::error::Error + Send + Sync>> {
     let _guard = POWER_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
         .map_err(|_| "Power apply lock poisoned")?;
-    apply_power_profile_unlocked(paths, request)
+    let _fan_guard = FAN_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "Fan apply lock poisoned")?;
+    let result = apply_power_profile_unlocked(paths, request);
+    // The platform profile can reset cooling even when a later power operation fails.
+    // Reassert the most recent profile under the same lock.
+    let restored = restore_latest_fans_unlocked(paths);
+    schedule_platform_reassert(paths)?;
+    if let Err(error) = restored {
+        let detail = format!("Fan restoration after power profile change failed: {error}");
+        let _ = state::persist_fan_apply_error(paths, &detail);
+        let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+        return Err(detail.into());
+    }
+    result
 }
 
 fn apply_power_profile_unlocked(
@@ -89,6 +161,7 @@ pub fn apply_fan_profile(
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| "Fan apply lock was poisoned.")?;
+    paths.publish("platformReassert", &serde_json::json!({"pending": false}))?;
 
     if matches!(request.profile_id, FanProfileId::Custom) {
         let curves = state::load_snapshot(paths)?
@@ -109,6 +182,7 @@ pub fn apply_fan_profile(
     match fan::apply_fan_profile(paths, request) {
         Ok(applied) => {
             state::persist_fan_apply_success(paths, &applied)?;
+            schedule_fan_verification(paths)?;
             Ok(applied)
         }
         Err(error) => {
@@ -173,9 +247,10 @@ pub fn apply_telemetry_settings(
     request: ApplyTelemetrySettingsRequest,
 ) -> Result<AppliedTelemetrySettingsSnapshot, Box<dyn std::error::Error + Send + Sync>> {
     state::persist_telemetry_settings(paths, request.nvidia_telemetry_enabled)?;
+    super::notify_workers();
 
     let detail = if request.nvidia_telemetry_enabled {
-        "NVIDIA telemetry polling enabled. PowerForge samples the GPU for custom curves or an active AC-powered dashboard outside Gaming Mode."
+        "NVIDIA telemetry polling enabled. PowerForge samples the GPU as a temperature fallback for custom curves or for an active AC-powered dashboard outside Gaming Mode."
     } else {
         "NVIDIA telemetry polling disabled. PowerForge will skip NVML reads so the dGPU can idle."
     }
@@ -197,6 +272,7 @@ pub fn apply_custom_fan_curves(
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| "Fan apply lock was poisoned.")?;
+    paths.publish("platformReassert", &serde_json::json!({"pending": false}))?;
 
     apply_custom_fan_curves_unlocked(paths, request)
 }
@@ -209,13 +285,14 @@ fn apply_custom_fan_curves_unlocked(
         Ok(applied) => {
             state::persist_fan_apply_success(paths, &applied)?;
             paths.publish("customReinforce", &serde_json::json!({"pending": true}))?;
+            schedule_fan_verification(paths)?;
             Ok(applied)
         }
         Err(error) => {
-            let detail = error.to_string();
-            let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+            let detail = format!("{error}. {}", emergency_cooling(paths));
+            let _ = write_log_line(&paths.component_log("control-fan"),"ERROR",&detail);
             let _ = state::persist_fan_apply_error(paths, &detail);
-            Err(error)
+            Err(detail.into())
         }
     }
 }
@@ -249,14 +326,37 @@ fn run(
 }
 
 fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // Auto and Max are firmware-owned. Avoid decoding all of control.json every second.
-    if !super::gaming::custom(paths) { return Ok(()); }
+    if !work_needed(paths) { return Ok(()); }
 
     // Acquire lock
     let _fan_apply_guard = FAN_APPLY_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| "Fan apply lock was poisoned.")?;
+
+    if RESUME_PENDING.swap(false, Ordering::AcqRel) {
+        paths.invalidate_thermal_samples();
+        let restored = acer_wmi::invalidate_session().and_then(|()| restore_latest_fans_unlocked(paths));
+        schedule_platform_reassert(paths)?;
+        if let Err(error) = restored {
+            let detail = format!("Resume fan restore failed: {error}. {}", emergency_cooling(paths));
+            let _ = state::persist_fan_apply_error(paths, &detail);
+            let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+        }
+        return Ok(());
+    }
+    if paths.flag("platformReassert", "pending", |v| v.as_bool() == Some(true))
+        && !paths.recent("platformReassert", std::time::Duration::from_secs(2)) {
+        paths.publish("platformReassert", &serde_json::json!({"pending": false}))?;
+        if let Err(error) = restore_latest_fans_unlocked(paths) {
+            let detail = format!("Settled fan restore failed: {error}. {}", emergency_cooling(paths));
+            let _ = state::persist_fan_apply_error(paths, &detail);
+            let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
+        }
+        return Ok(());
+    }
+    verify_pending_fans(paths)?;
+    if !super::gaming::custom(paths) { return Ok(()); }
 
     // *** CRITICAL FIX: Re-read after acquiring lock ***
     let snapshot = match state::load_snapshot(paths) {
@@ -302,7 +402,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
             if reinforce { paths.publish("customReinforce", &serde_json::json!({"pending": false}))?; }
         }
         Err(error) => {
-            let detail = format!("Periodic custom fan curve refresh failed: {error}");
+            let detail = format!("Periodic custom fan curve refresh failed: {error}. {}", emergency_cooling(paths));
             let _ = write_log_line(&paths.component_log("control-fan"), "ERROR", &detail);
             state::persist_fan_apply_error(paths, &detail)?;
         }
@@ -334,8 +434,6 @@ pub(super) fn restore_optional_power(
             if let Err(err) = result {
                 let _ = write_log_line(&paths.component_log("control-power"), "ERROR", &err.to_string());
             }
-            // A platform profile can reset fans. Always reload under the fan lock.
-            let _ = restore_fans_with_retry(&paths, &stop);
             return;
         }
         super::sleep_until_next_tick(std::time::Duration::from_millis(250), &stop);
@@ -345,8 +443,10 @@ pub(super) fn restore_optional_power(
 fn restore_startup_power(
     paths: &ServicePaths,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let power_guard = POWER_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
+    let _power_guard = POWER_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
         .map_err(|_| "Power apply lock poisoned")?;
+    let _fan_guard = FAN_APPLY_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "Fan apply lock poisoned")?;
     let snapshot = state::load_snapshot(paths)?;
     let power_profile = snapshot
         .active_power_profile
@@ -396,8 +496,9 @@ fn restore_startup_power(
         }
     }
 
-    drop(power_guard);
-    Ok(())
+    let result = restore_latest_fans_unlocked(paths);
+    schedule_platform_reassert(paths)?;
+    result
 }
 
 fn restore_fans_with_retry(
@@ -420,6 +521,10 @@ fn restore_latest_fans(paths: &ServicePaths) -> Result<(), Box<dyn std::error::E
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| "Fan apply lock was poisoned.")?;
+    restore_latest_fans_unlocked(paths)
+}
+
+fn restore_latest_fans_unlocked(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let snapshot = state::load_snapshot(paths)?;
     let fan_profile = snapshot
         .active_fan_profile
@@ -467,6 +572,7 @@ fn restore_latest_fans(paths: &ServicePaths) -> Result<(), Box<dyn std::error::E
         ) {
             Ok(applied) => {
                 state::persist_fan_apply_success(paths, &applied)?;
+                schedule_fan_verification(paths)?;
                 let _ = write_log_line(
                     &paths.component_log("control-fan"),
                     "INFO",

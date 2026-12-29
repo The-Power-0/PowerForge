@@ -6,6 +6,10 @@ use backend::{
 };
 use tauri::Manager;
 
+// Startup preferences and explicit setting changes share the same gate.
+// The webview never waits for firmware or service recovery on its setup thread.
+pub(crate) static STARTUP_SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if single_instance::activate_existing_instance() {
@@ -54,31 +58,37 @@ pub fn run() {
             nitro_guard::check()?;
             nitro_key::start(app.handle().clone());
 
-            // The first pipe command already performs bounded service recovery.
-            // A healthy startup does not need a separate sc.exe query.
-            if let Err(error) = blue_light::sync_saved_state(saved_blue_light_state) {
-                eprintln!("PowerForge blue-light sync failed during startup: {error}");
-            }
-            let smart_charge_sync = match service_pipe::apply_smart_charging(saved_smart_charge_state, true)
-            {
-                Ok(_) => Ok(()),
-                Err(service_error) => tauri::async_runtime::block_on(smart_charge::sync_saved_state(
-                    saved_smart_charge_state,
-                ))
-                .map(|_| ())
-                .map_err(|desktop_error| {
-                    format!(
-                        "service path failed: {service_error}; desktop fallback failed: {desktop_error}"
-                    )
-                }),
-            };
-            if let Err(error) = smart_charge_sync {
-                eprintln!("PowerForge smart-charge sync failed during startup: {error}");
-            }
-            if let Err(error) = service_pipe::apply_telemetry_settings(saved_nvidia_telemetry_state)
-            {
-                eprintln!("PowerForge NVIDIA telemetry sync failed during startup: {error}");
-            }
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
+            tauri::async_runtime::spawn_blocking(move || {
+                let _guard = STARTUP_SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = ready_tx.send(());
+                if let Err(error) = blue_light::sync_saved_state(saved_blue_light_state) {
+                    eprintln!("PowerForge blue-light sync failed during startup: {error}");
+                }
+                let smart_charge_sync = match service_pipe::apply_smart_charging(saved_smart_charge_state, true)
+                {
+                    Ok(_) => Ok(()),
+                    Err(service_error) => tauri::async_runtime::block_on(smart_charge::sync_saved_state(
+                        saved_smart_charge_state,
+                    ))
+                    .map(|_| ())
+                    .map_err(|desktop_error| {
+                        format!(
+                            "service path failed: {service_error}; desktop fallback failed: {desktop_error}"
+                        )
+                    }),
+                };
+                if let Err(error) = smart_charge_sync {
+                    eprintln!("PowerForge smart-charge sync failed during startup: {error}");
+                }
+                if let Err(error) = service_pipe::apply_telemetry_settings(saved_nvidia_telemetry_state)
+                {
+                    eprintln!("PowerForge NVIDIA telemetry sync failed during startup: {error}");
+                }
+
+            });
+            // Wait only for the background worker to claim the settings gate.
+            let _ = ready_rx.recv();
 
             if cfg!(debug_assertions) {
                 if let Some(window) = app.get_webview_window("main") {

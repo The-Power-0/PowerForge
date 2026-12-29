@@ -40,8 +40,8 @@ fn run(
     // The default PawnIO provider supplies package power only. It supplies
     // no temperatures for a background fan curve.
     let can_read_temperatures = winring::winring_enabled();
-    let needed = || super::gaming::demand(&paths)
-        || (can_read_temperatures && super::gaming::custom(&paths));
+    let needed = || (super::gaming::demand(&paths) && !super::gaming::active(&paths))
+        || (can_read_temperatures && super::gaming::custom(&paths) && super::gaming::firmware_fallback(&paths).0);
     while !stop_flag.load(Ordering::SeqCst) {
         if !needed() {
             sampler.last_rapl_energy = None;
@@ -206,14 +206,16 @@ impl LowLevelSampler {
 
         let tj_max_c = context.read_tj_max().ok().flatten();
         let package_temp_c = context.read_package_temp(tj_max_c).ok().flatten();
-        let rapl_readback = if super::gaming::demand(paths) {
+        let rapl_readback = if super::gaming::demand(paths) && !super::gaming::active(paths) {
             context.read_rapl_readback().ok().flatten()
         } else { None };
 
         let mut core_temps = Vec::with_capacity(core_affinity_masks.len());
-        for mask in core_affinity_masks.iter().copied() {
-            if let Ok(Some(temp_c)) = context.read_core_temp(mask, tj_max_c) {
-                core_temps.push(temp_c);
+        if tj_max_c.is_some() {
+            for mask in core_affinity_masks.iter().copied() {
+                if let Ok(Some(temp_c)) = context.read_core_temp(mask, tj_max_c) {
+                    core_temps.push(temp_c);
+                }
             }
         }
 

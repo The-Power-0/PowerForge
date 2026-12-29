@@ -8,9 +8,8 @@ use crate::{
 
 use super::{
     acer_wmi::{
-        apply_fan_behavior, apply_fan_speed, clamp_manual_fan_percent, decode_gm_output_byte,
-        FAN_BEHAVIOR_AUTO, FAN_BEHAVIOR_CUSTOM_MIXED, FAN_BEHAVIOR_MAX, FAN_SELECTOR_CPU,
-        FAN_SELECTOR_GPU, MIN_MANUAL_FAN_PERCENT,
+        apply_fan_commands, clamp_manual_fan_percent, decode_gm_output_byte,
+        FAN_BEHAVIOR_AUTO, FAN_BEHAVIOR_CUSTOM_MIXED, FAN_BEHAVIOR_MAX, MIN_MANUAL_FAN_PERCENT,
     },
     models::{
         AppliedFanControlSnapshot, ApplyCustomFanCurvesRequest, ApplyFanProfileRequest,
@@ -52,19 +51,16 @@ pub fn apply_custom_fan_curves(
 ) -> Result<AppliedFanControlSnapshot, Box<dyn std::error::Error + Send + Sync>> {
     let curves = sanitize_fan_curves(request.curves);
     let temperatures = read_current_temperatures(paths);
-    let cpu_temp = temperatures.cpu_temp_c.unwrap_or(65);
-    let gpu_temp = temperatures.gpu_temp_c.unwrap_or(65);
-    let requested_cpu_speed = interpolate_curve_speed(&curves.cpu, cpu_temp);
-    let requested_gpu_speed = interpolate_curve_speed(&curves.gpu, gpu_temp);
-    let cpu_speed = if temperatures.cpu_temp_c.filter(|t| *t > 0).is_some() {
-        clamp_custom_curve_fan_percent(requested_cpu_speed, cpu_temp)
-    } else { 100 };
-    let gpu_speed = if temperatures.gpu_temp_c.filter(|t| *t > 0).is_some() {
-        clamp_custom_curve_fan_percent(requested_gpu_speed, gpu_temp)
-    } else { 100 };
-
+    let previous = if request.quiet_success_log {
+        super::state::load_snapshot(paths).ok()
+    } else { None };
+    let cpu_speed = target(&curves.cpu, temperatures.cpu_temp_c, 95,
+        previous.as_ref().and_then(|s| s.current_cpu_fan_speed_percent));
+    let gpu_speed = target(&curves.gpu, temperatures.gpu_temp_c, 85,
+        previous.as_ref().and_then(|s| s.current_gpu_fan_speed_percent));
     let context = format!(
-        "Custom fan curves compressed to current-temperature targets: CPU {cpu_temp}C -> requested {requested_cpu_speed}% / applied {cpu_speed}%, GPU {gpu_temp}C -> requested {requested_gpu_speed}% / applied {gpu_speed}%. Zero-percent targets are allowed only at 50C or below; above that PowerForge keeps the {MIN_MANUAL_FAN_PERCENT}% firmware safety floor. AcerGamingFunction accepts direct per-fan target speeds, not a full curve table."
+        "Custom curve targets: CPU {:?}C -> {cpu_speed}%, GPU {:?}C -> {gpu_speed}%. Missing or critical temperature requests maximum cooling.",
+        temperatures.cpu_temp_c, temperatures.gpu_temp_c
     );
 
     apply_custom_wmi_fan_control(
@@ -85,10 +81,28 @@ pub(super) fn targets_unchanged(
     let Ok(sample) = paths.live_fresh("curveTemps", Duration::from_secs(2)) else { return false };
     let temps = (get_u8(&sample, &["cpuTempAverageC", "cpuTempC"]), get_u8(&sample, &["gpuTempC"]));
     let (Some(c), Some(g)) = temps else { return false };
-    if c == 0 || g == 0 || curves.cpu.is_empty() || curves.gpu.is_empty() { return false; }
+    if valid_temp(Some(c)).is_none() || valid_temp(Some(g)).is_none() || curves.cpu.is_empty() || curves.gpu.is_empty() { return false; }
     let curves = sanitize_fan_curves(curves.clone());
-    cpu == Some(clamp_custom_curve_fan_percent(interpolate_curve_speed(&curves.cpu, c), c))
-        && gpu == Some(clamp_custom_curve_fan_percent(interpolate_curve_speed(&curves.gpu, g), g))
+    cpu == Some(target(&curves.cpu, Some(c), 95, cpu))
+        && gpu == Some(target(&curves.gpu, Some(g), 85, gpu))
+}
+
+fn valid_temp(temp: Option<u8>) -> Option<u8> {
+    temp.filter(|t| (1..=125).contains(t))
+}
+
+// Never delay cooling increases. Only reduce speed after a meaningful drop,
+// and limit each reduction to eight percentage points in a periodic pass.
+fn target(points: &[FanCurvePoint], temp: Option<u8>, critical: u8, previous: Option<u8>) -> u8 {
+    let Some(temp) = valid_temp(temp) else { return 100; };
+    if temp >= critical { return 100; }
+    let desired = clamp_custom_curve_fan_percent(interpolate_curve_speed(points, temp), temp);
+    match previous {
+        Some(old) if desired < old => {
+            if old - desired < 3 { old } else { desired.max(old.saturating_sub(8)) }
+        }
+        _ => desired,
+    }
 }
 
 fn clamp_custom_curve_fan_percent(percent: u8, temp_c: u8) -> u8 {
@@ -116,15 +130,9 @@ fn apply_firmware_wmi_fan_control(
     )?;
 
     let behavior_input = behavior_input_for_profile(&profile_id);
-    let behavior_result = apply_fan_behavior(behavior_input)?;
-
-    let mut speed_results = Vec::new();
-    if let Some(cpu_speed) = cpu_speed_percent {
-        speed_results.push(apply_fan_speed(FAN_SELECTOR_CPU, cpu_speed)?);
-    }
-    if let Some(gpu_speed) = gpu_speed_percent {
-        speed_results.push(apply_fan_speed(FAN_SELECTOR_GPU, gpu_speed)?);
-    }
+    let (mut behavior_results, speed_results) =
+        apply_fan_commands(Some(behavior_input), cpu_speed_percent, gpu_speed_percent)?;
+    let behavior_result = behavior_results.pop().ok_or("Missing fan behavior result")?;
 
     if !wmi_output_accepted(&behavior_result) || speed_results.iter().any(|r| !wmi_output_accepted(r)) {
         return Err(io::Error::other("Firmware rejected a fan behavior or speed request").into());
@@ -193,21 +201,12 @@ fn apply_custom_wmi_fan_control(
     }
 
     let strategy = select_custom_fan_strategy(paths);
-    let mut behavior_results = Vec::new();
-    if let Some(behavior_input) = strategy.behavior_input {
-        let result = apply_custom_behavior_latch(paths, &strategy, behavior_input, "before")?;
-        behavior_results.push(result);
+    let (behavior_results, speed_results) =
+        apply_fan_commands(strategy.behavior_input, cpu_speed_percent, gpu_speed_percent)?;
+    if behavior_results.iter().any(|result| !wmi_output_accepted(result)) {
+        write_log_line(&paths.component_log("control-fan"), "WARN",
+            "Custom fan behavior latch was rejected; direct speed writes were attempted.")?;
     }
-
-    let speed_results = match apply_direct_speed_targets(cpu_speed_percent, gpu_speed_percent) {
-        Ok(results) => results,
-        Err(error) => {
-            let detail =
-                format!("Custom fan speed write failed before all targets were accepted: {error}.");
-            write_log_line(&paths.component_log("control-fan"), "WARN", &detail)?;
-            return Err(io::Error::other(detail).into());
-        }
-    };
 
     if let Some(rejected) = speed_results
         .iter()
@@ -258,40 +257,6 @@ fn apply_custom_wmi_fan_control(
         applied_at_unix: unix_timestamp(),
         detail,
     })
-}
-
-fn apply_custom_behavior_latch(
-    paths: &ServicePaths,
-    strategy: &CustomFanStrategy,
-    behavior_input: u64,
-    phase: &str,
-) -> Result<super::acer_wmi::AcerWmiMethodResult, Box<dyn std::error::Error + Send + Sync>> {
-    let result = apply_fan_behavior(behavior_input)?;
-    if !wmi_output_accepted(&result) {
-        write_log_line(
-            &paths.component_log("control-fan"),
-            "WARN",
-            &format!(
-                "Custom fan strategy {} requested {phase}-speed SetGamingFanBehavior(0x{behavior_input:08X}), but AcerGamingFunction returned gmOutput {:?}. Continuing with direct speed writes. {}",
-                strategy.id, result.output, strategy.reason
-            ),
-        )?;
-    }
-    Ok(result)
-}
-
-fn apply_direct_speed_targets(
-    cpu_speed_percent: Option<u8>,
-    gpu_speed_percent: Option<u8>,
-) -> Result<Vec<super::acer_wmi::AcerWmiMethodResult>, Box<dyn std::error::Error + Send + Sync>> {
-    let mut speed_results = Vec::new();
-    if let Some(cpu_speed) = cpu_speed_percent {
-        speed_results.push(apply_fan_speed(FAN_SELECTOR_CPU, cpu_speed)?);
-    }
-    if let Some(gpu_speed) = gpu_speed_percent {
-        speed_results.push(apply_fan_speed(FAN_SELECTOR_GPU, gpu_speed)?);
-    }
-    Ok(speed_results)
 }
 
 fn behavior_input_for_profile(profile_id: &FanProfileId) -> u64 {
@@ -691,6 +656,20 @@ mod performance_tests {
     use super::*;
 
     #[test]
+    fn curve_policy_increases_immediately_and_decreases_slowly() {
+        let curve = vec![FanCurvePoint { temp_c: 30, speed_percent: 20 },
+                         FanCurvePoint { temp_c: 90, speed_percent: 80 }];
+        assert_eq!(target(&curve, Some(60), 95, Some(20)), 50);
+        assert_eq!(target(&curve, Some(59), 95, Some(50)), 50);
+        assert_eq!(target(&curve, Some(30), 95, Some(50)), 42);
+        assert_eq!(target(&curve, Some(95), 95, Some(20)), 100);
+        assert_eq!(target(&curve, Some(85), 85, None), 100);
+        for temp in [None, Some(0), Some(255)] {
+            assert_eq!(target(&curve, temp, 95, Some(20)), 100);
+        }
+    }
+
+    #[test]
     fn only_skip_recent_equal_targets_with_both_sensors() {
         let paths = ServicePaths::test_store();
         let curve = vec![FanCurvePoint { temp_c: 30, speed_percent: 40 },
@@ -703,7 +682,7 @@ mod performance_tests {
         assert!(same(now));
         assert!(!same(now - 5));
         assert!(!same(now + 60));
-        for (cpu, gpu) in [(61, 60), (60, 61), (0, 60), (60, 0)] {
+        for (cpu, gpu) in [(62, 60), (60, 62), (0, 60), (60, 0)] {
             paths.publish("curveTemps", &json!({"cpuTempC":cpu,"gpuTempC":gpu})).unwrap();
             assert!(!same(now));
         }

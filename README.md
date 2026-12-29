@@ -19,6 +19,14 @@
 
 ---
 
+## Native Thermal Engine (0.2.0 alpha.1)
+
+Development candidate built on the alpha.2 release. One dedicated Acer firmware
+worker, demand-based monitoring, serialized profile restoration, conservative
+custom cooling and asynchronous desktop initialization. See the
+[architecture and on-device validation plan](docs/NATIVE-THERMAL-ENGINE.md).
+The alpha.2 public release remains the published baseline.
+
 ## Start here
 
 PowerForge is a **Windows laptop cooling and hardware-management utility** being developed for Acer Nitro systems. It builds on AeroForge's desktop interface and hardware-facing service, with a focus on lower background activity, faster control feedback and fewer unnecessary disk writes.

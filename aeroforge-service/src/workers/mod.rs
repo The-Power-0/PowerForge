@@ -1,6 +1,7 @@
 mod capability;
 mod control;
 pub(crate) mod gaming;
+pub(crate) use control::{signal_resume, release_custom_on_stop};
 mod ipc;
 mod lowlevel;
 mod persistence;
@@ -368,9 +369,22 @@ pub fn run_periodic_worker(
     tick: fn(&ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut last_event = None::<std::time::Instant>;
+    let needed = || match name {
+        "control-worker" => control::work_needed(&paths),
+        "telemetry-worker" => gaming::sample_hardware(&paths),
+        "gpu-worker" => telemetry::gpu_needed(&paths),
+        _ => true,
+    };
     while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
-        let idle_at_start = matches!(name, "telemetry-worker" | "gpu-worker")
-            && !gaming::sample_hardware(&paths);
+        if !needed() {
+            if last_event.is_none() {
+                let _ = event_tx.send(WorkerEvent { worker: name, state: WorkerState::Running,
+                    message: Some("Idle until needed".into()), interval_seconds: 0,
+                    timestamp_unix: unix_timestamp() });
+                last_event = Some(std::time::Instant::now());
+            }
+            if !wait_for_work(&stop_flag, &needed) { break; }
+        }
         let started = std::time::Instant::now();
         let result = tick(&paths);
         paths.record_timing(name, started.elapsed());
@@ -386,15 +400,7 @@ pub fn run_periodic_worker(
             });
             last_event = Some(std::time::Instant::now());
         }
-        if matches!(name, "control-worker" | "telemetry-worker" | "gpu-worker") {
-            let custom_only = name == "control-worker";
-            if idle_at_start || (custom_only && !gaming::custom(&paths)) || (!custom_only && !gaming::sample_hardware(&paths)) {
-                if !wait_for_work(&stop_flag, || {
-                    if custom_only { gaming::custom(&paths) } else { gaming::sample_hardware(&paths) }
-                }) { break; }
-                continue;
-            }
-        }
+        if !needed() { continue; }
         sleep_until_next_tick(next_interval, &stop_flag);
     }
 

@@ -101,20 +101,29 @@ pub fn get_live_control_snapshot(
 }
 
 #[tauri::command]
-pub fn get_backend_bootstrap(state: State<'_, BackendState>) -> BackendBootstrap {
-    let poll = read_backend_poll_snapshot(state.telemetry());
-
-    BackendBootstrap {
-        shell: shell_status(),
-        service: poll.service,
-        contract: state.contract(),
-        capabilities: get_capability_snapshot(state.clone()),
-        controls: state.controls(),
-        telemetry: poll.telemetry,
-        live_controls: poll.live_controls,
-        persistence: state.persistence_status(),
-        update_status: state.update_status(),
-    }
+pub async fn get_backend_bootstrap(state: State<'_, BackendState>) -> Result<BackendBootstrap, String> {
+    let fallback = state.telemetry();
+    let desktop = state.capabilities();
+    let contract = state.contract();
+    let controls = state.controls();
+    let persistence = state.persistence_status();
+    let update_status = state.update_status();
+    tauri::async_runtime::spawn_blocking(move || {
+        let poll = read_backend_poll_snapshot(fallback);
+        let capabilities = service_pipe::fetch_capabilities()
+            .map(|service| merge_capabilities(desktop.clone(), service)).unwrap_or(desktop);
+        BackendBootstrap {
+            shell: shell_status(),
+            service: poll.service,
+            contract,
+            capabilities,
+            controls,
+            telemetry: poll.telemetry,
+            live_controls: poll.live_controls,
+            persistence,
+            update_status,
+        }
+    }).await.map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -281,12 +290,14 @@ fn powershell_single_quote(value: &str) -> String {
 }
 
 #[tauri::command]
-pub fn apply_blue_light_filter(
+pub async fn apply_blue_light_filter(
     enabled: bool,
     state: State<'_, BackendState>,
 ) -> Result<BlueLightApplyResult, String> {
-    let applied =
-        blue_light::apply_blue_light_filter(enabled).map_err(|error| error.to_string())?;
+    let applied = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::STARTUP_SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        blue_light::apply_blue_light_filter(enabled).map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())??;
 
     let mut controls = state.controls();
     controls.personal_settings.blue_light_filter_enabled = applied.enabled;
@@ -308,21 +319,19 @@ pub async fn apply_smart_charging(
     enabled: bool,
     state: State<'_, BackendState>,
 ) -> Result<SmartChargeApplyResult, String> {
-    let applied = match service_pipe::apply_smart_charging(enabled, false) {
-        Ok(applied) => smart_charge::SmartChargeApplyPayload {
-            enabled: applied.enabled,
-            battery_healthy: applied.battery_healthy,
-            applied_at_unix: applied.applied_at_unix,
-            detail: applied.detail,
-        },
-        Err(service_error) => smart_charge::apply_smart_charging(enabled)
-            .await
-            .map_err(|desktop_error| {
-                format!(
-                    "Service smart-charge apply failed: {service_error}. Desktop fallback also failed: {desktop_error}"
-                )
-            })?,
-    };
+    let applied = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::STARTUP_SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        match service_pipe::apply_smart_charging(enabled, false) {
+            Ok(applied) => Ok(smart_charge::SmartChargeApplyPayload {
+                enabled: applied.enabled,
+                battery_healthy: applied.battery_healthy,
+                applied_at_unix: applied.applied_at_unix,
+                detail: applied.detail,
+            }),
+            Err(service_error) => tauri::async_runtime::block_on(smart_charge::apply_smart_charging(enabled))
+                .map_err(|desktop_error| format!("Service smart-charge apply failed: {service_error}. Desktop fallback also failed: {desktop_error}")),
+        }
+    }).await.map_err(|error| error.to_string())??;
 
     let mut controls = state.controls();
     controls.personal_settings.smart_charging_enabled = applied.enabled;
@@ -375,11 +384,14 @@ pub fn apply_auto_refresh_rate(
 }
 
 #[tauri::command]
-pub fn set_nvidia_telemetry_enabled(
+pub async fn set_nvidia_telemetry_enabled(
     enabled: bool,
     state: State<'_, BackendState>,
 ) -> Result<NvidiaTelemetryApplyResult, String> {
-    let service_result = service_pipe::apply_telemetry_settings(enabled);
+    let service_result = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::STARTUP_SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        service_pipe::apply_telemetry_settings(enabled).map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())?;
 
     let mut controls = state.controls();
     controls.personal_settings.nvidia_telemetry_enabled = enabled;

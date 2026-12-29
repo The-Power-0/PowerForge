@@ -127,6 +127,14 @@ impl ServicePaths {
             .ok_or_else(|| format!("Live snapshot {name} is unavailable or stale").into())
     }
 
+    pub fn invalidate_thermal_samples(&self) {
+        if let Ok(mut live) = self.live.write() {
+            for key in ["curveTemps", "telemetry", "firmwareTemps", "gpuCache", "lowlevel"] {
+                live.remove(key);
+            }
+        }
+    }
+
     pub fn service_log(&self) -> PathBuf {
         self.logs_dir.join("service.log")
     }

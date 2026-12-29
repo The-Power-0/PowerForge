@@ -41,22 +41,35 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
     if !gaming::sample_hardware(paths) { return Ok(()); }
     let dashboard = gaming::demand(paths);
     let firmware = firmware::read_firmware_sensors(dashboard);
-    let acer_hid_status = if firmware.cpu_temp_c.is_none() || (dashboard && (firmware.cpu_fan_rpm.is_none()
-        || firmware.gpu_fan_rpm.is_none() || firmware.system_temp_c.is_none())) {
-        acer_hid_status::read_status_snapshot(dashboard)
+    let valid = |value: Option<u8>| value.filter(|t| (1..=125).contains(t));
+    let firmware_cpu = valid(firmware.cpu_temp_c);
+    let firmware_gpu = valid(firmware.gpu_temp_c);
+    let old_fallback = gaming::firmware_fallback(paths);
+    paths.publish("firmwareTemps", &serde_json::json!({
+        "cpuMissing": firmware_cpu.is_none(), "gpuMissing": firmware_gpu.is_none()
+    }))?;
+    if old_fallback != gaming::firmware_fallback(paths) { super::notify_workers(); }
+
+    let acer_hid_status = if firmware_cpu.is_none() || (dashboard && !gaming::active(paths)
+        && (firmware.cpu_fan_rpm.is_none() || firmware.gpu_fan_rpm.is_none() || firmware.system_temp_c.is_none())) {
+        acer_hid_status::read_status_snapshot(dashboard && !gaming::active(paths))
     } else { models::AcerHidStatusSnapshot::default() };
     let gpu = read_gpu_snapshot(paths);
     let low_level = read_low_level_snapshot(paths).unwrap_or_default();
     let cpu_thermal = cpu::build_cpu_thermal_snapshot(&low_level, &firmware);
+    // Prefer valid firmware temperatures for custom control, use alternate sources
+    // only when needed. A valid hotter low-level sample may increase cooling.
+    let cpu_curve = firmware_cpu.or(valid(acer_hid_status.cpu_temp_c))
+        .or(valid(cpu_thermal.average_temp_c))
+        .map(|temp| temp.max(valid(cpu_thermal.highest_core_temp_c).unwrap_or(temp)));
+    let gpu_curve = firmware_gpu.or(valid(gpu.temp_c));
+    paths.publish("curveTemps", &serde_json::json!({
+        "cpuTempC": cpu_curve, "gpuTempC": gpu_curve
+    }))?;
 
-    // Do not publish a partial background sample as full dashboard telemetry.
-    // In particular, a missing AC reading must not trigger a refresh-rate change.
-    if !dashboard {
-        return paths.publish("curveTemps", &serde_json::json!({
-            "cpuTempC": cpu_thermal.average_temp_c.or(acer_hid_status.cpu_temp_c),
-            "gpuTempC": gpu.temp_c.or(firmware.gpu_temp_c),
-        }));
-    }
+    // The custom loop needs temperatures only. Optional monitor calls and
+    // dashboard payloads remain parked when no UI is requesting them.
+    if !dashboard { return Ok(()); }
 
     let hardware_identity = hardware_identity::read_hardware_identity();
     let heartbeat = system::next_heartbeat();
@@ -71,7 +84,7 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         cpu_temp_average_c: cpu_thermal.average_temp_c.or(acer_hid_status.cpu_temp_c),
         cpu_temp_lowest_core_c: cpu_thermal.lowest_core_temp_c,
         cpu_temp_highest_core_c: cpu_thermal.highest_core_temp_c,
-        gpu_temp_c: gpu.temp_c.or(firmware.gpu_temp_c).unwrap_or(0),
+        gpu_temp_c: gpu_curve.unwrap_or(0),
         system_temp_c: system::select_system_temp_c(
             firmware
                 .system_temp_c
@@ -115,20 +128,17 @@ fn tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + S
         heartbeat,
     };
 
-    paths.publish("curveTemps", &serde_json::json!({
-        "cpuTempC": snapshot.cpu_temp_c, "gpuTempC": snapshot.gpu_temp_c,
-    }))?;
     paths.publish("telemetry", &snapshot)?;
 
     Ok(())
 }
 
 fn read_gpu_snapshot(paths: &ServicePaths) -> models::GpuSnapshot {
-    if !nvidia_telemetry_enabled(paths) {
+    if !gpu_needed(paths) {
         return models::GpuSnapshot::default();
     }
 
-    paths.live_fresh("gpuCache", std::time::Duration::from_secs(4))
+    paths.live_fresh("gpuCache", std::time::Duration::from_secs(2))
         .ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
@@ -139,15 +149,22 @@ pub fn gpu_registration() -> WorkerRegistration {
     })
 }
 
+pub(super) fn gpu_needed(paths: &ServicePaths) -> bool {
+    paths.flag("control", "nvidiaTelemetryEnabled", |v| v.as_bool() == Some(true))
+        && ((gaming::demand(paths) && !gaming::active(paths))
+            || (gaming::custom(paths) && gaming::firmware_fallback(paths).1))
+}
+
 fn gpu_tick(paths: &ServicePaths) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if !gaming::sample_hardware(paths) { return Ok(()); }
+    if !gpu_needed(paths) { return Ok(()); }
     let enabled = nvidia_telemetry_enabled(paths);
     // Never let an optional driver call stall firmware temperatures or fan refresh.
     let custom = gaming::custom(paths);
-    let allowed = enabled && (custom || (!gaming::active(paths) &&
-        power::read_power_snapshot().is_ok_and(|p| p.ac_plugged_in)));
+    let fallback = custom && gaming::firmware_fallback(paths).1;
+    let allowed = enabled && (fallback || (gaming::demand(paths) && !gaming::active(paths)
+        && power::read_power_snapshot().is_ok_and(|p| p.ac_plugged_in)));
     let snapshot = if enabled && allowed && !paths.recent("gpuFailed", std::time::Duration::from_secs(30)) {
-        gpu::read_gpu_snapshot(!gaming::demand(paths)).unwrap_or_else(|_| {
+        gpu::read_gpu_snapshot(!gaming::demand(paths) || gaming::active(paths)).unwrap_or_else(|_| {
             let _ = paths.publish("gpuFailed", &true);
             models::GpuSnapshot::default()
         })
@@ -189,7 +206,7 @@ fn read_low_level_snapshot(
     paths: &ServicePaths,
 ) -> Result<LowLevelSnapshot, Box<dyn std::error::Error + Send + Sync>> {
     Ok(serde_json::from_value::<LowLevelSnapshot>(
-        paths.live_fresh("lowlevel", std::time::Duration::from_secs(5))?
+        paths.live_fresh("lowlevel", std::time::Duration::from_secs(3))?
     )?)
 }
 
@@ -209,6 +226,26 @@ mod tests {
         }
         assert!(paths.live("telemetry").is_err());
         assert!(paths.live("gpuCache").is_err());
+    }
+
+    #[test]
+    fn nvidia_polling_is_optional_except_for_enabled_missing_sensor_fallback() {
+        let paths = ServicePaths::test_store();
+        paths.publish("control", &serde_json::json!({
+            "activeFanProfile":"custom", "nvidiaTelemetryEnabled":true
+        })).unwrap();
+        paths.publish("firmwareTemps", &serde_json::json!({"cpuMissing":false,"gpuMissing":false})).unwrap();
+        assert!(!gpu_needed(&paths));
+        paths.renew_demand(gaming::DASHBOARD_LEASE);
+        assert!(gpu_needed(&paths));
+        paths.publish("gaming", &serde_json::json!({"active":true})).unwrap();
+        assert!(!gpu_needed(&paths));
+        paths.publish("firmwareTemps", &serde_json::json!({"cpuMissing":false,"gpuMissing":true})).unwrap();
+        assert!(gpu_needed(&paths));
+        paths.publish("control", &serde_json::json!({
+            "activeFanProfile":"custom", "nvidiaTelemetryEnabled":false
+        })).unwrap();
+        assert!(!gpu_needed(&paths));
     }
 
     #[test]
