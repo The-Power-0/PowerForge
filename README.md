@@ -34,6 +34,10 @@ PowerForge is a **Windows laptop cooling and hardware-management utility** being
 
 ## Release status
 
+> [!WARNING]
+> Upstream redistribution permission is unresolved. No new project-wide license is granted. New public binary distribution is on hold under the [licensing policy](LICENSING.md); existing artifacts have not been cleared by this notice.
+
+
 **PowerForge 0.1.0-alpha.1 — development candidate.**
 
 The Windows validation and x64 NSIS installer build completed successfully for the alpha candidate. The build workflow attached the installer and SHA-256 checksums to an **unpublished draft** at the time of the verified run. This establishes successful compilation and packaging, not installation, physical fan operation, thermal safety, or gaming-performance results.
